@@ -138,6 +138,11 @@ using manifest settings or `default + software.general` when settings are unavai
 refreshes the project (offline machines, CI, a pinned binary). `--no-doctor` (or `AGENTIC_DOCTOR=0`) skips the
 doctor smoke checks after the synchronization, also in the new binary after a binary upgrade.
 
+The doctor finds integration errors in the smoke output. For Claude Code `stream-json` output it parses each
+line: in the `init` line only a `failed` entry in `mcp_servers` counts, and in the `result` line only
+`is_error: true` or an `error*` subtype counts. Other `system` metadata (tool, skill, plugin, and capability
+names) is ignored. Output of other agents goes through text patterns.
+
 At most once per interval (default 7 days) an agent session start reminds you of a newer release and offers
 `agentic upgrade`; it never upgrades by itself. Set `update_check.interval_days` in
 `~/.config/agentic/config.json` (`0` = off) or `AGENTIC_UPDATE_CHECK=0`. See [upgrade reminder](upgrade-reminder.md).
