@@ -1,5 +1,11 @@
 # Changelog
 
+## v16.0.1
+
+- Recorded benchmark round 8 (Claude host, T12 and T13, `lean` vs `lean-pocock`, 9 repetitions): both arms accepted
+  18 of 18, cost per success ratio 1.14, so the `pocock` pack stays opt-in and does not enter the lean default.
+  Docs only; see `docs/agentic-v2-lean/results.md`.
+
 ## v16.0.0
 
 - Upgrade reminder. At most once per interval (default 7 days, per machine), a session start in Claude Code, Codex,
