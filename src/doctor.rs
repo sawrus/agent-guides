@@ -27,14 +27,48 @@ pub fn doctor_timeout_seconds() -> u64 {
         .unwrap_or(10)
 }
 
-/// A match stays inside one phrase (no quote), so a long JSON event line that names an MCP tool
-/// and, much later, says "required" is not a failure.
+/// Does one line of agent output report an integration error?
+///
+/// Claude Code `stream-json` lines are parsed. The `system` metadata lines (`init`, hooks) list tool, skill,
+/// plugin, and capability names such as `mcp_call_soft_error_result_v1`; a text match over them gives false
+/// positives. For `init`, only `mcp_servers[].status == "failed"` counts. For `result`, only `is_error: true`
+/// or an `error*` subtype counts. Any other line (plain text, assistant events, other hosts) goes through
+/// the text patterns.
+fn line_has_fatal_pattern(re: &Regex, line: &str) -> bool {
+    if let Ok(serde_json::Value::Object(event)) = serde_json::from_str::<serde_json::Value>(line) {
+        let subtype = event.get("subtype").and_then(|v| v.as_str()).unwrap_or("");
+        match event.get("type").and_then(|v| v.as_str()) {
+            Some("system") => {
+                return subtype == "init"
+                    && event
+                        .get("mcp_servers")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|servers| {
+                            servers
+                                .iter()
+                                .any(|s| s.get("status").and_then(|v| v.as_str()) == Some("failed"))
+                        });
+            }
+            Some("rate_limit_event") => return false,
+            Some("result") => {
+                return event.get("is_error").and_then(|v| v.as_bool()) == Some(true)
+                    || subtype.starts_with("error");
+            }
+            _ => {}
+        }
+    }
+    re.is_match(line)
+}
+
+/// A text match stays inside one phrase (no quote), so a long JSON event line that names an MCP tool
+/// and, much later, says "required" is not a failure. `MCP` and `plugin` match as whole words, so
+/// identifiers such as `mcp_call_soft_error_result_v1` or `mcp__srv__tool_error` do not match.
 pub fn output_has_fatal_patterns(output: &str) -> bool {
     let re = Regex::new(
-        r#"(?i)MCP[^"\n]{0,80}(error|failed|failure|connection|connect|startup)|plugin[^"\n]{0,80}(error|failed|failure)|auth[^"\n]{0,80}(required|failed)|"status":"failed"|login required|permission[^"\n]{0,80}(denied|required)|SyntaxError|Traceback|Invalid regular expression flags|An unexpected critical error occurred|FatalError|RuntimeError|EPERM|EACCES|panic:"#,
+        r#"(?i)\bMCP\b[^"\n]{0,80}(error|failed|failure|connection|connect|startup)|\bplugins?\b[^"\n]{0,80}(error|failed|failure)|\bauth[^"\n]{0,80}(required|failed)|"status":"failed"|login required|permission[^"\n]{0,80}(denied|required)|SyntaxError|Traceback|Invalid regular expression flags|An unexpected critical error occurred|FatalError|RuntimeError|EPERM|EACCES|panic:"#,
     )
     .unwrap();
-    output.lines().any(|line| re.is_match(line))
+    output.lines().any(|line| line_has_fatal_pattern(&re, line))
 }
 
 fn binary_available(name: &str) -> bool {
@@ -486,6 +520,32 @@ mod tests {
         ));
         assert!(output_has_fatal_patterns(
             r#"{"mcp_servers":[{"name":"anydb","status":"failed"}]}"#
+        ));
+    }
+
+    #[test]
+    fn stream_json_init_metadata_is_not_an_error() {
+        let init = r#"{"type":"system","subtype":"init","tools":["Task","mcp__context7__query-docs"],"mcp_servers":[{"name":"context7","status":"connected","source":"project"}],"slash_commands":["diagnosing-bugs","tdd"],"skills":["diagnosing-bugs"],"plugins":[{"name":"cc-plugin-privacy","path":"builtin","source":"cc-plugin-privacy@builtin"}],"capabilities":["interrupt_receipt_v1","mcp_read_resource_v1","mcp_call_soft_error_result_v1"]}"#;
+        let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"AGENTIC_DOCTOR_OK"}"#;
+        assert!(!output_has_fatal_patterns(&format!("{init}\n{result}\n")));
+        // The identifier alone is not an error in any line shape.
+        assert!(!output_has_fatal_patterns(
+            "caps: mcp_call_soft_error_result_v1"
+        ));
+        assert!(!output_has_fatal_patterns(
+            r#"{"tools":["mcp__srv__tool_error"]}"#
+        ));
+    }
+
+    #[test]
+    fn stream_json_failed_mcp_server_and_error_result_are_detected() {
+        let init = r#"{"type":"system","subtype":"init","mcp_servers":[{"name":"context7","status":"connected"},{"name":"anydb","status":"failed"}],"capabilities":["mcp_call_soft_error_result_v1"]}"#;
+        assert!(output_has_fatal_patterns(init));
+        assert!(output_has_fatal_patterns(
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"x"}"#
+        ));
+        assert!(output_has_fatal_patterns(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":false}"#
         ));
     }
 

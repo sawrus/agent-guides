@@ -1,5 +1,14 @@
 # Changelog
 
+## v16.2.0
+
+- `agentic doctor`: the Claude Code smoke no longer fails with "reported integration errors" when the smoke
+  succeeded. The `system`/`init` line of `stream-json` output lists tools, skills, plugins, and capabilities, and
+  the capability `mcp_call_soft_error_result_v1` matched the text pattern for an MCP error. The doctor now parses
+  `stream-json` lines: for `init` only a failed `mcp_servers[]` entry counts, for `result` only `is_error: true`
+  or an `error*` subtype counts. Other output (Codex, OpenCode, Gemini) keeps the text patterns, which now match
+  `MCP` and `plugin` as whole words, so identifiers such as `mcp_call_soft_error_result_v1` do not match.
+
 ## v16.1.0
 
 - `agentic upgrade` accepts `--no-doctor`; before, it stopped with `Unknown option: --no-doctor`. The flag (and
