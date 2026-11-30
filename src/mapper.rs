@@ -278,20 +278,10 @@ fn choose_model(app: &mut App, role: &Role, kind: &str, models: &[String]) -> St
     models[0].clone()
 }
 
-/// Apply a mapping (role -> main/fallback models) to `.opencode/opencode.json`
-/// and write the mapper state file.
-pub fn write_agent_model_mapping(
-    app: &mut App,
-    roles: &[Role],
-    mapping: &[(String, String, String)],
-) -> crate::Result<()> {
-    let project = PathBuf::from(&app.project_dir);
-    let config_path = project.join(".opencode/opencode.json");
-    let state_path = project.join(".opencode/agent-model-mapper.state.json");
-
-    let mut data = read_json(&config_path);
+/// The `agent` entries that the mapper writes for `roles` into an OpenCode config.
+pub fn apply_mapping(data: &mut Value, roles: &[Role], mapping: &[(String, String, String)]) {
     if !data.is_object() {
-        data = json!({});
+        *data = json!({});
     }
     if !data.as_object().unwrap().contains_key("agent") {
         data.as_object_mut()
@@ -340,6 +330,21 @@ pub fn write_agent_model_mapping(
             agents.insert(role.name.clone(), Value::Object(current));
         }
     }
+}
+
+/// Apply a mapping (role -> main/fallback models) to `.opencode/opencode.json`
+/// and write the mapper state file.
+pub fn write_agent_model_mapping(
+    app: &mut App,
+    roles: &[Role],
+    mapping: &[(String, String, String)],
+) -> crate::Result<()> {
+    let project = PathBuf::from(&app.project_dir);
+    let config_path = project.join(".opencode/opencode.json");
+    let state_path = project.join(".opencode/agent-model-mapper.state.json");
+
+    let mut data = read_json(&config_path);
+    apply_mapping(&mut data, roles, mapping);
     if let Some(parent) = config_path.parent() {
         std::fs::create_dir_all(parent)?;
     }

@@ -2725,12 +2725,9 @@ fn skill_packs_add_list_update_and_remove_cleanly() {
             &format!("{url}#main"),
         ],
     );
-    for dir in [
-        ".claude/skills",
-        ".agents/skills",
-        ".opencode/skills",
-        ".agent/skills",
-    ] {
+    // OpenCode reads the `.claude/skills` and `.agents/skills` copies; it gets no third copy.
+    assert!(!p.join(".opencode/skills/tdd").exists());
+    for dir in [".claude/skills", ".agents/skills", ".agent/skills"] {
         assert!(p.join(dir).join("tdd/SKILL.md").is_file(), "{dir}");
         assert!(p.join(dir).join("tdd/refs/notes.md").is_file(), "{dir}");
         assert!(p.join(dir).join("grill-me/SKILL.md").is_file(), "{dir}");
@@ -3030,4 +3027,114 @@ fn update_check_formats_off_switches_and_errors() {
         .0,
         ""
     );
+}
+
+/// `--no-doctor` and `AGENTIC_DOCTOR=0` skip the doctor in `upgrade` and in every `skills`
+/// subcommand; `upgrade` rejected `--no-doctor` as an unknown option before.
+#[test]
+fn no_doctor_is_honored_by_upgrade_and_skills() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let p = project.path();
+    let pack = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(pack.path().join("skills/tdd")).unwrap();
+    std::fs::write(
+        pack.path().join("skills/tdd/SKILL.md"),
+        "---\nname: tdd\ndescription: Test first.\n---\n\nBody.\n",
+    )
+    .unwrap();
+    agentic(home.path())
+        .args(["install", "--project-dir"])
+        .arg(p)
+        .args(["--agent-os", "opencode", "--areas", "software"])
+        .args(["--specializations", "software.backend", "--no-doctor"])
+        .assert()
+        .success();
+    // The doctor runs unless a flag or the environment turns it off.
+    let run = |args: &[&str], env_off: bool| {
+        let mut cmd = agentic(home.path());
+        cmd.env_remove("AGENTIC_DOCTOR")
+            .env("AGENTIC_SKIP_BINARY_UPGRADE", "1")
+            .current_dir(p)
+            .args(args);
+        if env_off {
+            cmd.env("AGENTIC_DOCTOR", "0");
+        }
+        let output = cmd.output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{args:?}: {text}");
+        assert!(!text.contains("=== Agentic doctor ==="), "{args:?}: {text}");
+        text
+    };
+    let pack_dir = pack.path().to_string_lossy().to_string();
+    for env_off in [false, true] {
+        let flag: &[&str] = if env_off { &[] } else { &["--no-doctor"] };
+        fn joined<'a>(args: &[&'a str], flag: &[&'a str]) -> Vec<&'a str> {
+            [args, flag].concat()
+        }
+        let with = |args: &[&'static str]| joined(args, flag);
+        assert!(run(&with(&["upgrade"]), env_off).contains("Agentic doctor skipped"));
+        let add = joined(&["skills", "add", &pack_dir, "--id", "demo"], flag);
+        assert!(run(&add, env_off).contains("Agentic doctor skipped"));
+        run(&with(&["skills", "list"]), env_off);
+        assert!(
+            run(&with(&["skills", "update", "demo"]), env_off).contains("Agentic doctor skipped")
+        );
+        assert!(
+            run(&with(&["skills", "remove", "demo"]), env_off).contains("Agentic doctor skipped")
+        );
+    }
+}
+
+/// A repeated install with an OpenCode profile or plugin rewrote `.opencode/opencode.json` after the
+/// manifest recorded its hash, so the next install took the file for a user edit.
+#[test]
+fn repeated_opencode_install_updates_an_unedited_config_silently() {
+    for extra in [&["--enable-telegram"][..], &[][..]] {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let p = project.path();
+        let install = || {
+            let mut cmd = agentic(home.path());
+            cmd.env("AGENTIC_SKIP_BINARY_UPGRADE", "1")
+                .env(
+                    "AGENTIC_OPENCODE_PROFILE",
+                    if extra.is_empty() { "openai" } else { "" },
+                )
+                .args(["install", "--project-dir"])
+                .arg(p)
+                .args(["--agent-os", "opencode", "--areas", "software"])
+                .args(["--specializations", "software.backend", "--no-doctor"])
+                .args(extra);
+            let output = cmd.output().unwrap();
+            assert!(output.status.success());
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        };
+        let message = "Skipping user-modified managed file: .opencode/opencode.json";
+        for _ in 0..3 {
+            let text = install();
+            assert!(!text.contains(message), "{extra:?}: {text}");
+            assert!(p.join(".opencode/opencode.json").is_file(), "{extra:?}");
+        }
+        // A real user edit still stays, with the message.
+        let path = p.join(".opencode/opencode.json");
+        let mut data: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        data["small_model"] = json!("mine/edit");
+        // A role that the lean profile drops: the role profile step must keep the edited file too.
+        data["agent"]["pm"] = json!({"mode": "subagent", "description": "My PM"});
+        std::fs::write(&path, serde_json::to_string_pretty(&data).unwrap()).unwrap();
+        assert!(install().contains(message), "{extra:?}");
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(kept["small_model"], "mine/edit", "{extra:?}");
+        assert_eq!(kept["agent"]["pm"]["description"], "My PM", "{extra:?}");
+    }
 }

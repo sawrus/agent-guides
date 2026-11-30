@@ -335,6 +335,15 @@ pub fn synchronize(app: &mut App) -> crate::Result<()> {
         ui::log(app, action);
     }
     crate::project_transaction::apply(app, &root, &before, &after, &after_exec)?;
+    if !dry_run {
+        // A removed skill pack file leaves no empty skill directory behind (for example the
+        // `.opencode/skills/<name>/` copy of an older release).
+        for (rel, item) in &owned {
+            if item["marker"] == crate::skill_packs::MARKER && !root.join(rel).exists() {
+                crate::skill_packs::prune_empty_dirs(&root, rel);
+            }
+        }
+    }
     crate::gitstate::report(app, &root);
     if !dry_run {
         crate::gate::write_baseline(app, &root)?;

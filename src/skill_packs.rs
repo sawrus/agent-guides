@@ -908,6 +908,20 @@ pub fn host_skill_dirs(app: &App) -> Vec<(String, String)> {
     out
 }
 
+/// OpenCode also reads `.claude/skills` and `.agents/skills`. When Claude Code or Codex is selected,
+/// OpenCode finds every pack skill in their copy, so a second copy in `.opencode/skills` would show
+/// the skill twice. `.opencode/skills` then gets no copy; the OpenCode command of a user-invoked skill
+/// stays. Only pack skills follow this rule: agentic's own skills keep their OpenCode copy.
+pub fn opencode_uses_shared_copy(app: &App) -> bool {
+    app.selected_agent_os_contains("opencode")
+        && (app.selected_agent_os_contains("claude") || app.selected_agent_os_contains("codex"))
+}
+
+/// Whether `host` gets its own copy of the pack skills.
+fn copies_skills(app: &App, host: &str) -> bool {
+    host != "opencode" || !opencode_uses_shared_copy(app)
+}
+
 /// Per-host adaptation of one pack skill file before it is written to that host's skills directory.
 /// Every host gets the upstream text unchanged: Claude Code and OpenCode read
 /// `disable-model-invocation` themselves, and Codex ignores unknown frontmatter keys. The files that a
@@ -1067,7 +1081,12 @@ pub fn install(app: &mut App, project_dir: &Path, prepared: &Prepared) -> crate:
     let dirs = host_skill_dirs(app);
     for skill in &prepared.skills {
         for (host, dir) in &dirs {
-            for (rel, content) in &skill.files {
+            let files = if copies_skills(app, host) {
+                skill.files.as_slice()
+            } else {
+                &[]
+            };
+            for (rel, content) in files {
                 let text = adapt_for_host(host, &skill.name, rel, content);
                 let dest = project_dir.join(dir).join(&skill.name).join(rel);
                 desired.insert(app.project_rel_path(&dest));
@@ -1108,16 +1127,18 @@ pub fn install(app: &mut App, project_dir: &Path, prepared: &Prepared) -> crate:
             exec_bits: BTreeMap::new(),
         };
         for (host, dir) in &dirs {
-            let text = adapt_for_host(
-                host,
-                skill,
-                "SKILL.md",
-                crate::pocock_setup::SETUP_SKILL_TEXT,
-            );
-            let dest = project_dir.join(dir).join(skill).join("SKILL.md");
-            desired.insert(app.project_rel_path(&dest));
-            let source = source_ref(&setup_id, &format!("{skill}/SKILL.md"));
-            write(app, &text, &dest, &source)?;
+            if copies_skills(app, host) {
+                let text = adapt_for_host(
+                    host,
+                    skill,
+                    "SKILL.md",
+                    crate::pocock_setup::SETUP_SKILL_TEXT,
+                );
+                let dest = project_dir.join(dir).join(skill).join("SKILL.md");
+                desired.insert(app.project_rel_path(&dest));
+                let source = source_ref(&setup_id, &format!("{skill}/SKILL.md"));
+                write(app, &text, &dest, &source)?;
+            }
             for entry in host_entry_files(host, dir, &stub) {
                 let dest = project_dir.join(&entry.path);
                 desired.insert(app.project_rel_path(&dest));
@@ -1666,12 +1687,9 @@ mod tests {
         let project = tmp.path().join("p");
         let mut app = app_for(&project, &dir);
         run_install(&mut app, &project).unwrap();
-        for host_dir in [
-            ".claude/skills",
-            ".agents/skills",
-            ".opencode/skills",
-            ".agent/skills",
-        ] {
+        // OpenCode reads the `.claude/skills` and `.agents/skills` copies; no third copy.
+        assert!(!project.join(".opencode/skills/tdd").exists());
+        for host_dir in [".claude/skills", ".agents/skills", ".agent/skills"] {
             let skill = project.join(host_dir).join("tdd/SKILL.md");
             let text = std::fs::read_to_string(&skill).unwrap();
             assert!(text.contains("description: A test skill.") && text.contains("Body."));
@@ -1714,11 +1732,9 @@ mod tests {
         let mut app = app_for(&project, &dir);
         run_install(&mut app, &project).unwrap();
 
-        let hosts = [
-            ("claude", ".claude/skills"),
-            ("codex", ".agents/skills"),
-            ("opencode", ".opencode/skills"),
-        ];
+        // OpenCode finds the skills in `.claude/skills` and `.agents/skills`.
+        let hosts = [("claude", ".claude/skills"), ("codex", ".agents/skills")];
+        assert!(skill_names(&project.join(".opencode/skills")).is_empty());
         for (host, skills_dir) in hosts {
             assert_eq!(
                 skill_names(&project.join(skills_dir)),
@@ -1751,7 +1767,6 @@ mod tests {
         assert!(!project.join(".opencode/commands/tdd.md").exists());
         assert!(!project.join(".agents/skills/tdd/agents").exists());
         assert!(!project.join(".claude/skills/to-spec/agents").exists());
-        assert!(!project.join(".opencode/skills/to-spec/agents").exists());
         let manifest = read_manifest(&project);
         assert_eq!(installed_skills(&manifest, "demo"), vec!["tdd", "to-spec"]);
         let sources: Vec<String> = manifest_files(&manifest, None)
@@ -1775,6 +1790,126 @@ mod tests {
         }
         assert!(!project.join(".opencode/commands/to-spec.md").exists());
         assert!(manifest_files(&read_manifest(&project), None).is_empty());
+    }
+
+    #[test]
+    fn opencode_gets_its_own_copy_only_without_claude_and_codex() {
+        // OpenCode reads `.claude/skills` and `.agents/skills` too: a third copy showed every pack
+        // skill several times. The OpenCode command of a user-invoked skill stays.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pack");
+        write(&dir.join("skills/engineering/tdd/SKILL.md"), SKILL);
+        write(&dir.join("skills/planning/to-spec/SKILL.md"), USER_SKILL);
+        for (hosts, shared) in [
+            (vec!["opencode"], None),
+            (vec!["claude", "opencode"], Some(".claude/skills")),
+            (vec!["codex", "opencode"], Some(".agents/skills")),
+        ] {
+            let project = tmp.path().join(hosts.join("-"));
+            let mut app = app_for(&project, &dir);
+            app.selected_agent_os = hosts.iter().map(|h| h.to_string()).collect();
+            run_install(&mut app, &project).unwrap();
+            let own = skill_names(&project.join(".opencode/skills"));
+            match shared {
+                None => assert_eq!(own, vec!["tdd", "to-spec"], "{hosts:?}"),
+                Some(shared) => {
+                    assert!(own.is_empty(), "{hosts:?}");
+                    assert_eq!(
+                        skill_names(&project.join(shared)),
+                        vec!["tdd", "to-spec"],
+                        "{hosts:?}"
+                    );
+                }
+            }
+            assert!(
+                project.join(".opencode/commands/to-spec.md").is_file(),
+                "{hosts:?}"
+            );
+        }
+
+        // A repeated install after an OpenCode-only install (or an older release) removes the
+        // OpenCode copy that the manifest records, with its empty directories.
+        let project = tmp.path().join("opencode");
+        let mut app = app_for(&project, &dir);
+        app.selected_agent_os = vec!["claude".into(), "opencode".into()];
+        run_install(&mut app, &project).unwrap();
+        assert!(!project.join(".opencode/skills/tdd").exists());
+        assert!(project.join(".opencode/skills").is_dir());
+        assert!(project.join(".claude/skills/tdd/SKILL.md").is_file());
+        assert!(project.join(".opencode/commands/to-spec.md").is_file());
+        assert!(!manifest_files(&read_manifest(&project), None)
+            .iter()
+            .any(|(path, _, _)| path.starts_with(".opencode/skills/")));
+    }
+
+    #[test]
+    fn opencode_gets_its_copy_back_when_claude_leaves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pack");
+        write(&dir.join("skills/engineering/tdd/SKILL.md"), SKILL);
+        write(&dir.join("skills/planning/to-spec/SKILL.md"), USER_SKILL);
+        let project = tmp.path().join("p");
+        let mut app = app_for(&project, &dir);
+        app.selected_agent_os = vec!["claude".into(), "opencode".into()];
+        run_install(&mut app, &project).unwrap();
+        assert!(skill_names(&project.join(".opencode/skills")).is_empty());
+        assert_eq!(
+            skill_names(&project.join(".claude/skills")),
+            vec!["tdd", "to-spec"]
+        );
+
+        let mut app = app_for(&project, &dir);
+        app.selected_agent_os = vec!["opencode".into()];
+        run_install(&mut app, &project).unwrap();
+        assert_eq!(
+            skill_names(&project.join(".opencode/skills")),
+            vec!["tdd", "to-spec"]
+        );
+        assert!(!project.join(".claude/skills/tdd").exists());
+        assert!(!project.join(".claude/skills/to-spec").exists());
+        assert!(project.join(".opencode/commands/to-spec.md").is_file());
+        assert!(!manifest_files(&read_manifest(&project), None)
+            .iter()
+            .any(|(path, _, _)| path.starts_with(".claude/")));
+    }
+
+    #[test]
+    fn upgrade_removes_the_opencode_copy_of_an_older_release() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = pack_dir(tmp.path());
+        let project = tmp.path().join("p");
+        let home = tmp.path().join("home");
+        full_install(&project, &home);
+        let pack = SkillPack {
+            id: "demo".into(),
+            source: Source::Path(dir.to_string_lossy().to_string()),
+            ..SkillPack::default()
+        };
+        let (result, _) = synchronize_with(&project, &home, vec![pack.clone()], None);
+        result.unwrap();
+        // The layout of an older release: a third copy in `.opencode/skills`, in the manifest.
+        let copy = ".opencode/skills/tdd/SKILL.md";
+        let text = std::fs::read_to_string(project.join(".claude/skills/tdd/SKILL.md")).unwrap();
+        write(&project.join(copy), &text);
+        let manifest_path = project.join(crate::PROJECT_MANIFEST_NAME);
+        let mut manifest = read_manifest(&project);
+        manifest["managed_files"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "path": copy,
+                "source": "skill-pack:demo/tdd/SKILL.md",
+                "content_hash": util::sha256_hex(text.as_bytes()),
+                "marker": MARKER,
+            }));
+        std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+        let (result, _) = synchronize_with(&project, &home, vec![pack], None);
+        result.unwrap();
+        assert!(!project.join(".opencode/skills/tdd").exists());
+        assert!(project.join(".claude/skills/tdd/SKILL.md").is_file());
+        assert!(!manifest_files(&read_manifest(&project), None)
+            .iter()
+            .any(|(path, _, _)| path.starts_with(".opencode/skills/")));
     }
 
     #[test]
@@ -2461,7 +2596,7 @@ mod tests {
         let project = tmp.path().join("p");
         let mut app = preset_app(&project, &dir, "superpowers");
         run_install(&mut app, &project).unwrap();
-        for host in [".claude/skills", ".agents/skills", ".opencode/skills"] {
+        for host in [".claude/skills", ".agents/skills"] {
             for name in preset("superpowers").unwrap().select {
                 assert!(
                     project.join(host).join(name).join("SKILL.md").is_file(),
@@ -2514,7 +2649,7 @@ mod tests {
         let project = tmp.path().join("p");
         let mut app = preset_app(&project, &dir, "anthropic");
         run_install(&mut app, &project).unwrap();
-        for host in [".claude/skills", ".agents/skills", ".opencode/skills"] {
+        for host in [".claude/skills", ".agents/skills"] {
             for name in preset("anthropic").unwrap().select {
                 let skill = project.join(host).join(name);
                 assert!(skill.join("SKILL.md").is_file(), "{host} {name}");
@@ -2705,7 +2840,7 @@ mod tests {
         pack.source = Source::Path(dir.to_string_lossy().to_string());
         let (result, _) = synchronize_with(&project, &home, vec![pack.clone()], None);
         result.unwrap();
-        for host in [".claude/skills", ".agents/skills", ".opencode/skills"] {
+        for host in [".claude/skills", ".agents/skills"] {
             let skill = project.join(host).join("executing-plans");
             assert_eq!(
                 mode(&skill.join("scripts/task-start")),
@@ -2968,7 +3103,7 @@ mod tests {
             .push("setup-matt-pocock-skills".into());
         app.skill_packs[0].own_select = true;
         run_install(&mut app, &project).unwrap();
-        for dir in [".claude/skills", ".agents/skills", ".opencode/skills"] {
+        for dir in [".claude/skills", ".agents/skills"] {
             let skill = project.join(dir).join("setup-matt-pocock-skills");
             assert!(std::fs::read_to_string(skill.join("SKILL.md"))
                 .unwrap()

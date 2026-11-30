@@ -1,5 +1,27 @@
 # Changelog
 
+## v16.1.0
+
+- `agentic upgrade` accepts `--no-doctor`; before, it stopped with `Unknown option: --no-doctor`. The flag (and
+  `AGENTIC_DOCTOR=0`) also reaches the project synchronization that the new binary runs after a binary upgrade.
+  The GitHub release check stays; `AGENTIC_SKIP_BINARY_UPGRADE=1` skips it. Every `agentic skills` subcommand
+  accepts `--no-doctor` and `AGENTIC_DOCTOR=0`, as before; a test covers them now.
+- Skill packs: OpenCode no longer lists a pack skill up to three times. OpenCode also reads `.claude/skills` and
+  `.agents/skills`, so with Claude Code or Codex selected, agentic writes no `.opencode/skills/<name>/` copy. The
+  OpenCode command of a user-invoked skill stays. `agentic install`, `agentic upgrade`, and `agentic skills`
+  remove the copy of an earlier release (unedited files only) and its empty directory; `agentic upgrade` now
+  removes the empty directories of every removed skill pack file. `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1` and
+  `OPENCODE_DISABLE_EXTERNAL_SKILLS=1` hide the shared copy from OpenCode. Agentic's own skills keep their
+  OpenCode copy. See `docs/skill-packs.md` (OpenCode copy).
+- A repeated `agentic install` with an OpenCode profile or plugin no longer prints `Skipping user-modified managed
+  file: .opencode/opencode.json` for an unedited file. The role profile step rewrote the file after the manifest
+  recorded its hash; the manifest now keeps the hash of the final file, and a file that an earlier step of the same
+  run wrote is not a user edit. The stale hash of an earlier release is recognized (the base config, any OpenCode
+  profile, also one that changed since, and the agent model mapper output), so the next install updates the file
+  silently. A file that you edited still stays, with the message, and the role profile step no longer changes its
+  agent list either. An own `.opencode/opencode.json` that no agentic step wrote stays as it is on a repeated
+  install.
+
 ## v16.0.2
 
 - Recorded tech debt item 24 in `docs/agentic-v2-lean/tech_debt.md`: the skill pack has no measured gain on hard

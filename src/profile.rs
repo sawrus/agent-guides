@@ -434,11 +434,24 @@ pub fn apply_opencode(app: &mut App, project: &Path) -> crate::Result<()> {
     let Ok(text) = std::fs::read_to_string(&dest) else {
         return Ok(());
     };
+    // A file that you edited keeps its agent list, as with the other steps (warned once per run).
+    // Your own file, which no agentic step wrote, stays as it is on a repeated install.
+    let rel = app.project_rel_path(&dest);
+    let own_file = !app.upgrade_mode
+        && app.project_manifest_path().is_file()
+        && !crate::manifest::is_managed(app, &rel);
+    if own_file
+        || app.skipped_managed_paths.contains(&rel)
+        || !crate::manifest::can_write_config_file(app, &dest)
+    {
+        return Ok(());
+    }
     let mut data: Value = serde_json::from_str(&text)?;
     opencode_agents(&mut data, &profile);
     let output = crate::markers::to_pretty_json(&data);
     if output != text {
         std::fs::write(&dest, output)?;
+        crate::manifest::refresh_managed_hash(app, &dest);
     }
     Ok(())
 }

@@ -245,6 +245,11 @@ AGENTIC_DOCTOR=0 agentic install ...
 agentic install ... --no-doctor
 ```
 
+`--no-doctor` and `AGENTIC_DOCTOR=0` work the same way for `agentic tui`, `agentic upgrade` (also in the
+project synchronization that the new binary runs after a binary upgrade), and every `agentic skills`
+subcommand (`add`, `list`, `update`, `remove`). They skip only the doctor: `agentic upgrade` still checks the
+latest GitHub release; `AGENTIC_SKIP_BINARY_UPGRADE=1` skips that check.
+
 ### Stale-checkout warning
 
 `agentic install` and `agentic upgrade` check the project checkout before the report and the doctor run. The

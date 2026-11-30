@@ -53,7 +53,9 @@ pub fn can_write_managed_file(app: &mut App, dest: &Path) -> bool {
                         .unwrap_or("");
                     if !expected.is_empty() {
                         if let Ok(current) = util::hash_file(dest) {
-                            if current != expected {
+                            if current != expected
+                                && !written_this_run(app, &rel, &current, expected, dest)
+                            {
                                 ui::warn(
                                     app,
                                     &format!("Skipping user-modified managed file: {rel}"),
@@ -68,6 +70,40 @@ pub fn can_write_managed_file(app: &mut App, dest: &Path) -> bool {
         }
     }
     true
+}
+
+/// A file that an earlier step of this run wrote (several steps build `.opencode/opencode.json`)
+/// is not a user edit. Neither is an OpenCode config with a hash that an older release recorded too
+/// early (`install::opencode_config_has_stale_hash`).
+fn written_this_run(app: &App, rel: &str, current: &str, expected: &str, dest: &Path) -> bool {
+    if app
+        .managed_records
+        .iter()
+        .any(|r| r.path == rel && r.content_hash == current)
+    {
+        return true;
+    }
+    rel == ".opencode/opencode.json"
+        && std::fs::read_to_string(dest)
+            .is_ok_and(|text| crate::install::opencode_config_has_stale_hash(app, &text, expected))
+}
+
+/// Whether agentic manages `rel`: a step of this run wrote it, or the project manifest records it.
+pub fn is_managed(app: &App, rel: &str) -> bool {
+    app.managed_records.iter().any(|r| r.path == rel)
+        || read_manifest(&app.project_manifest_path())
+            .is_some_and(|m| manifest_item_for_path(&m, rel).is_some())
+}
+
+/// A step that rewrites a file that an earlier step registered keeps the manifest hash current.
+pub fn refresh_managed_hash(app: &mut App, dest: &Path) {
+    let rel = app.project_rel_path(dest);
+    let Ok(digest) = util::hash_file(dest) else {
+        return;
+    };
+    for record in app.managed_records.iter_mut().filter(|r| r.path == rel) {
+        record.content_hash = digest.clone();
+    }
 }
 
 pub fn can_write_config_file(app: &mut App, dest: &Path) -> bool {
