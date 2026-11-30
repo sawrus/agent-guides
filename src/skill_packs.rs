@@ -1843,6 +1843,37 @@ mod tests {
     }
 
     #[test]
+    fn opencode_gets_its_copy_back_when_claude_leaves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pack");
+        write(&dir.join("skills/engineering/tdd/SKILL.md"), SKILL);
+        write(&dir.join("skills/planning/to-spec/SKILL.md"), USER_SKILL);
+        let project = tmp.path().join("p");
+        let mut app = app_for(&project, &dir);
+        app.selected_agent_os = vec!["claude".into(), "opencode".into()];
+        run_install(&mut app, &project).unwrap();
+        assert!(skill_names(&project.join(".opencode/skills")).is_empty());
+        assert_eq!(
+            skill_names(&project.join(".claude/skills")),
+            vec!["tdd", "to-spec"]
+        );
+
+        let mut app = app_for(&project, &dir);
+        app.selected_agent_os = vec!["opencode".into()];
+        run_install(&mut app, &project).unwrap();
+        assert_eq!(
+            skill_names(&project.join(".opencode/skills")),
+            vec!["tdd", "to-spec"]
+        );
+        assert!(!project.join(".claude/skills/tdd").exists());
+        assert!(!project.join(".claude/skills/to-spec").exists());
+        assert!(project.join(".opencode/commands/to-spec.md").is_file());
+        assert!(!manifest_files(&read_manifest(&project), None)
+            .iter()
+            .any(|(path, _, _)| path.starts_with(".claude/")));
+    }
+
+    #[test]
     fn upgrade_removes_the_opencode_copy_of_an_older_release() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = pack_dir(tmp.path());

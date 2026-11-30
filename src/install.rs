@@ -274,33 +274,67 @@ fn merge_opencode_profile(mut data: Value, profile: &Value) -> Value {
 
 /// Releases before 16.1.0 recorded the hash of `.opencode/opencode.json` before
 /// `profile::apply_opencode` adjusted the agent list, so the next install took the file for a user
-/// edit. True when `current` is what agentic generates from the recorded content: the base config,
-/// or the base config with the profile, with the agent list of the selected profile applied.
+/// edit. True when the recorded hash belongs to a file that an older install step wrote and `current`
+/// is that file with the agent list of a role profile applied. The steps: the base config, the base
+/// config with any OpenCode profile (also one that changed since), and the agent model mapper on top
+/// of either, with the models that `current` holds. A user edit matches none of them.
 pub fn opencode_config_has_stale_hash(app: &App, current: &str, recorded_hash: &str) -> bool {
     let Ok(current) = serde_json::from_str::<Value>(current) else {
         return false;
     };
-    let Some(base_text) = app.kb.read_file("extensions/opencode/opencode.json") else {
+    let Some(base) = app
+        .kb
+        .read_file("extensions/opencode/opencode.json")
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    else {
         return false;
     };
-    let mut candidates = vec![base_text.clone()];
-    let profile_id = opencode_profile_id(app);
-    if !opencode_profile_is_none(&profile_id) {
-        let base = serde_json::from_str::<Value>(&base_text);
-        let profile = opencode_profile_source(app, profile_id.trim())
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-        if let (Ok(base), Some(profile)) = (base, profile) {
-            candidates.push(markers::to_pretty_json(&merge_opencode_profile(
-                base, &profile,
-            )));
+    let mut written = vec![base.clone()];
+    let mut profile_ids: Vec<String> = OPENCODE_PROFILE_IDS.iter().map(|s| s.to_string()).collect();
+    for id in opencode_user_profile_ids(app) {
+        util::unique_append(&mut profile_ids, &id);
+    }
+    for id in &profile_ids {
+        if let Some(profile) = opencode_profile_source(app, id)
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .filter(Value::is_object)
+        {
+            written.push(merge_opencode_profile(base.clone(), &profile));
         }
     }
-    let profile = crate::profile::resolve(app, "opencode");
-    candidates.iter().any(|text| {
-        util::sha256_hex(text.as_bytes()) == recorded_hash
-            && serde_json::from_str::<Value>(text).is_ok_and(|mut data| {
-                crate::profile::opencode_agents(&mut data, &profile);
-                data == current
+    // The mapper sets `model` and `fallback` of the roles in `.opencode/agents`; `current` keeps them.
+    let roles = crate::mapper::read_roles(&Path::new(&app.project_dir).join(".opencode/agents"));
+    let mapping: Vec<(String, String, String)> = roles
+        .iter()
+        .filter_map(|role| {
+            let entry = current.get("agent")?.get(&role.name)?;
+            let model = entry.get("model")?.as_str()?.to_string();
+            let fallback = entry
+                .get("fallback")
+                .and_then(|f| f.get(0))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            Some((role.name.clone(), model, fallback))
+        })
+        .collect();
+    if !mapping.is_empty() {
+        for data in written.clone() {
+            let mut mapped = data;
+            crate::mapper::apply_mapping(&mut mapped, &roles, &mapping);
+            written.push(mapped);
+        }
+    }
+    let role_profiles: Vec<crate::profile::Profile> = crate::profile::list_ids(app, "opencode")
+        .iter()
+        .filter_map(|id| crate::profile::load(app, "opencode", id).ok())
+        .collect();
+    written.into_iter().any(|data| {
+        util::sha256_hex(markers::to_pretty_json(&data).as_bytes()) == recorded_hash
+            && role_profiles.iter().any(|profile| {
+                let mut adjusted = data.clone();
+                crate::profile::opencode_agents(&mut adjusted, profile);
+                adjusted == current
             })
     })
 }
@@ -1165,41 +1199,84 @@ mod tests {
         assert_eq!(app.selected_opencode_profile, "openai");
     }
 
+    /// The bytes that an older release wrote for `data` (`markers::to_pretty_json`, also for the
+    /// copied base config) and the file after its `profile::apply_opencode` step.
+    fn old_release_file(app: &App, data: &Value) -> (String, String) {
+        let written = markers::to_pretty_json(data);
+        let mut adjusted = data.clone();
+        crate::profile::opencode_agents(&mut adjusted, &crate::profile::resolve(app, "opencode"));
+        (
+            util::sha256_hex(written.as_bytes()),
+            markers::to_pretty_json(&adjusted),
+        )
+    }
+
+    fn assert_stale_but_edit_detected(app: &App, data: &Value, case: &str) {
+        let (hash, current) = old_release_file(app, data);
+        assert_ne!(markers::to_pretty_json(data), current, "{case}");
+        assert!(
+            opencode_config_has_stale_hash(app, &current, &hash),
+            "{case}"
+        );
+        // A user edit, or a hash of other content, is still a user edit.
+        let mut edited: Value = serde_json::from_str(&current).unwrap();
+        edited["small_model"] = serde_json::json!("mine/edit");
+        let edited = markers::to_pretty_json(&edited);
+        assert!(
+            !opencode_config_has_stale_hash(app, &edited, &hash),
+            "{case}"
+        );
+        assert!(
+            !opencode_config_has_stale_hash(app, &current, &"0".repeat(64)),
+            "{case}"
+        );
+    }
+
     #[test]
     fn stale_opencode_config_hash_of_an_older_release_is_not_a_user_edit() {
-        // Before 16.1.0 the manifest kept the hash of the profile merge; `profile::apply_opencode`
-        // changed the agent list after that.
+        // Before 16.1.0 the manifest kept the hash of the step before `profile::apply_opencode`,
+        // which changed the agent list after that.
         let tmp = tempfile::tempdir().unwrap();
         let mut app = test_app(tmp.path());
         app.selected_agent_os = vec!["opencode".to_string()];
         app.selected_opencode_profile = "openai".to_string();
-        let base_text = app
-            .kb
-            .read_file("extensions/opencode/opencode.json")
-            .unwrap();
-        let profile: Value =
-            serde_json::from_str(&opencode_profile_source(&app, "openai").unwrap()).unwrap();
-        let merged = markers::to_pretty_json(&merge_opencode_profile(
-            serde_json::from_str(&base_text).unwrap(),
-            &profile,
-        ));
-        let profile_agents = crate::profile::resolve(&app, "opencode");
-        for recorded in [&base_text, &merged] {
-            let mut data: Value = serde_json::from_str(recorded).unwrap();
-            crate::profile::opencode_agents(&mut data, &profile_agents);
-            let current = markers::to_pretty_json(&data);
-            assert_ne!(&current, recorded);
-            let hash = util::sha256_hex(recorded.as_bytes());
-            assert!(opencode_config_has_stale_hash(&app, &current, &hash));
-            // A user edit, or a hash of other content, is still a user edit.
-            data["small_model"] = serde_json::json!("mine/edit");
-            let edited = markers::to_pretty_json(&data);
-            assert!(!opencode_config_has_stale_hash(&app, &edited, &hash));
-            assert!(!opencode_config_has_stale_hash(
-                &app,
-                &current,
-                &"0".repeat(64)
-            ));
+        let base: Value = serde_json::from_str(
+            &app.kb
+                .read_file("extensions/opencode/opencode.json")
+                .unwrap(),
+        )
+        .unwrap();
+        let profile = |id: &str| -> Value {
+            serde_json::from_str(&opencode_profile_source(&app, id).unwrap()).unwrap()
+        };
+        let openai = merge_opencode_profile(base.clone(), &profile("openai"));
+        assert_stale_but_edit_detected(&app, &base, "base config (telegram plugin)");
+        assert_stale_but_edit_detected(&app, &openai, "openai profile");
+        // The profile changed after the old install: it was githubcopilot, now it is openai.
+        let copilot = merge_opencode_profile(base.clone(), &profile("githubcopilot"));
+        assert_stale_but_edit_detected(&app, &copilot, "changed profile");
+        // The agent model mapper wrote the file last; its models stay in the current file.
+        let agents = tmp.path().join(".opencode/agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(
+            agents.join("explorer.md"),
+            "---\ndescription: Read-only explorer\nmode: subagent\n---\n\nExplore.\n",
+        )
+        .unwrap();
+        let roles = crate::mapper::read_roles(&agents);
+        for data in [&base, &openai] {
+            let mut mapped = data.clone();
+            crate::mapper::apply_mapping(
+                &mut mapped,
+                &roles,
+                &[(
+                    "explorer".into(),
+                    "acme/main".into(),
+                    "acme/fallback".into(),
+                )],
+            );
+            assert_eq!(mapped["agent"]["explorer"]["model"], "acme/main");
+            assert_stale_but_edit_detected(&app, &mapped, "agent model mapper");
         }
     }
 

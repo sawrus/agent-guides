@@ -16,8 +16,11 @@
 - A repeated `agentic install` with an OpenCode profile or plugin no longer prints `Skipping user-modified managed
   file: .opencode/opencode.json` for an unedited file. The role profile step rewrote the file after the manifest
   recorded its hash; the manifest now keeps the hash of the final file, and a file that an earlier step of the same
-  run wrote is not a user edit. The stale hash of an earlier release is recognized, so the next install updates the
-  file silently. A file that you edited still stays, with the message.
+  run wrote is not a user edit. The stale hash of an earlier release is recognized (the base config, any OpenCode
+  profile, also one that changed since, and the agent model mapper output), so the next install updates the file
+  silently. A file that you edited still stays, with the message, and the role profile step no longer changes its
+  agent list either. An own `.opencode/opencode.json` that no agentic step wrote stays as it is on a repeated
+  install.
 
 ## v16.0.2
 

@@ -88,6 +88,13 @@ fn written_this_run(app: &App, rel: &str, current: &str, expected: &str, dest: &
             .is_ok_and(|text| crate::install::opencode_config_has_stale_hash(app, &text, expected))
 }
 
+/// Whether agentic manages `rel`: a step of this run wrote it, or the project manifest records it.
+pub fn is_managed(app: &App, rel: &str) -> bool {
+    app.managed_records.iter().any(|r| r.path == rel)
+        || read_manifest(&app.project_manifest_path())
+            .is_some_and(|m| manifest_item_for_path(&m, rel).is_some())
+}
+
 /// A step that rewrites a file that an earlier step registered keeps the manifest hash current.
 pub fn refresh_managed_hash(app: &mut App, dest: &Path) {
     let rel = app.project_rel_path(dest);

@@ -3129,10 +3129,12 @@ fn repeated_opencode_install_updates_an_unedited_config_silently() {
         let mut data: Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         data["small_model"] = json!("mine/edit");
+        // A role that the lean profile drops: the role profile step must keep the edited file too.
+        data["agent"]["pm"] = json!({"mode": "subagent", "description": "My PM"});
         std::fs::write(&path, serde_json::to_string_pretty(&data).unwrap()).unwrap();
         assert!(install().contains(message), "{extra:?}");
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("mine/edit"));
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(kept["small_model"], "mine/edit", "{extra:?}");
+        assert_eq!(kept["agent"]["pm"]["description"], "My PM", "{extra:?}");
     }
 }
