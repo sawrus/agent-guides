@@ -83,6 +83,8 @@ make bench BENCH_OUT=.agentic-blackbox/bench-r8-claude \
 make bench-report BENCH_OUT=.agentic-blackbox/bench-r8-claude
 ```
 
+Follow-up: [tech debt](tech_debt.md) item 24 (measure the pack on harder tasks).
+
 ## Round 7: lean vs lean + JEV, 10 tasks, 3 repetitions (2026-11-12)
 
 180 paid cells: 2 arms (`lean`, `lean-jev`) × 3 hosts × T1–T8, T10, T11 × 3 repetitions, seed 7. Every cell is

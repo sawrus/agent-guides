@@ -1,5 +1,10 @@
 # Changelog
 
+## v16.0.2
+
+- Recorded tech debt item 24 in `docs/agentic-v2-lean/tech_debt.md`: the skill pack has no measured gain on hard
+  tasks (round 8 hit the ceiling), so a harder round for `lean` vs `lean-pocock` is planned. Docs only.
+
 ## v16.0.1
 
 - Recorded benchmark round 8 (Claude host, T12 and T13, `lean` vs `lean-pocock`, 9 repetitions): both arms accepted
