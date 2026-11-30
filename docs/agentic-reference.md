@@ -125,6 +125,7 @@ agentic upgrade
 agentic upgrade --project-dir /path/to/project
 agentic upgrade --force --dry-run
 agentic upgrade --force
+agentic upgrade --no-doctor
 ```
 
 `upgrade` downloads the newest release binary from GitHub Releases and
@@ -134,7 +135,8 @@ local edits are merged. Conflicts are replaced after backup, and fully user-owne
 instructions are preserved. `--force` rebuilds Agentic artifacts without prompts,
 using manifest settings or `default + software.general` when settings are unavailable.
 `AGENTIC_SKIP_BINARY_UPGRADE=1` skips the GitHub release query and the binary replacement: `upgrade` only
-refreshes the project (offline machines, CI, a pinned binary).
+refreshes the project (offline machines, CI, a pinned binary). `--no-doctor` (or `AGENTIC_DOCTOR=0`) skips the
+doctor smoke checks after the synchronization, also in the new binary after a binary upgrade.
 
 At most once per interval (default 7 days) an agent session start reminds you of a newer release and offers
 `agentic upgrade`; it never upgrades by itself. Set `update_check.interval_days` in

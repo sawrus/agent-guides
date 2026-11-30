@@ -439,6 +439,7 @@ pub fn apply_opencode(app: &mut App, project: &Path) -> crate::Result<()> {
     let output = crate::markers::to_pretty_json(&data);
     if output != text {
         std::fs::write(&dest, output)?;
+        crate::manifest::refresh_managed_hash(app, &dest);
     }
     Ok(())
 }

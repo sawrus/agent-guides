@@ -58,7 +58,8 @@ agentic skills remove pocock
 | `skills remove <id>` | Removes the pack from the settings and its files from the project. |
 | `skills update [<id>]` | Resolves the `ref` again and installs the new commit. Without an id: every pack. |
 
-Common options: `--project-dir <dir>`, `--dry-run`, `--no-doctor`. `add`, `remove`, and `update` need an
+Common options: `--project-dir <dir>`, `--dry-run`, `--no-doctor` (every subcommand; `AGENTIC_DOCTOR=0` works
+the same way). `add`, `remove`, and `update` need an
 existing `.agentic.json`. They change `settings.skill_packs` and synchronize the project like `agentic upgrade`:
 in a staging copy, with a backup in `.agentic-backups/`, and all or nothing.
 
@@ -163,7 +164,7 @@ the project.
 
 | Source | Written to | Hosts |
 |---|---|---|
-| `<skills_root>/**/<name>/**` | `.claude/skills/<name>/`, `.agents/skills/<name>/`, `.opencode/skills/<name>/`, and the skills directory of every other selected host | every selected host |
+| `<skills_root>/**/<name>/**` | `.claude/skills/<name>/`, `.agents/skills/<name>/`, `.opencode/skills/<name>/` (only without Claude Code and Codex, see [OpenCode copy](#opencode-copy)), and the skills directory of every other selected host | every selected host |
 | same | `.agent/skills/<name>/` | always |
 | `LICENSE` (or `LICENSE.md`, `LICENSE.txt`, `LICENCE`, `LICENCE.md`, `COPYING`) at the source root | `.agent/skill-packs/<id>/LICENSE` | always |
 | a license file inside a skill directory (for example `LICENSE.txt` of each anthropics/skills skill) | with the skill, like every skill file | every selected host |
@@ -197,7 +198,7 @@ starts it. agentic gives each host the entry point that the host supports:
 | Host | Discovery | Model-invoked skill | User-invoked skill | What agentic adds |
 |---|---|---|---|---|
 | Claude Code | `.claude/skills/<name>/SKILL.md` | the model loads it; the user can type `/<name>` | `/<name>`; Claude reads `disable-model-invocation` | nothing |
-| OpenCode | `.opencode/skills/<name>/SKILL.md` (also `.claude/skills` and `.agents/skills`) | the model loads it with the `skill` tool; the user can write `@<name>` | `/<name>`; OpenCode reads `disable-model-invocation` (since anomalyco/opencode#52747, October 2026) and hides the skill from the model | `.opencode/commands/<name>.md`: "Load the skill `<name>` with the skill tool and follow its instructions", with `$ARGUMENTS` and the skill `description` |
+| OpenCode | `.opencode/skills/<name>/SKILL.md`, also `.claude/skills` and `.agents/skills` ([OpenCode copy](#opencode-copy)) | the model loads it with the `skill` tool; the user can write `@<name>` | `/<name>`; OpenCode reads `disable-model-invocation` (since anomalyco/opencode#52747, October 2026) and hides the skill from the model | `.opencode/commands/<name>.md`: "Load the skill `<name>` with the skill tool and follow its instructions", with `$ARGUMENTS` and the skill `description` |
 | Codex | `.agents/skills/<name>/SKILL.md`; ignores unknown frontmatter keys | the model loads it by its `description`; the user can type `$<name>` | `$<name>` or `/skills`; Codex does not read `disable-model-invocation` | `.agents/skills/<name>/agents/openai.yaml` with `policy: allow_implicit_invocation: false` |
 | other hosts, `.agent/skills` | the host skills directory | as the host does | as the host does | nothing |
 
@@ -217,8 +218,36 @@ Rules:
 - An older OpenCode ignores `disable-model-invocation`: the model there can also start the skill. The
   `/<name>` command works in both cases.
 
+### OpenCode copy
+
+OpenCode reads skills from `.opencode/skills`, `.claude/skills`, and `.agents/skills` (project and global
+directories). With a copy in each directory, OpenCode lists a pack skill up to three times under the same name.
+So agentic writes the pack skills to `.opencode/skills` only when neither Claude Code nor Codex is selected:
+
+| Selected hosts | Where OpenCode finds a pack skill |
+|---|---|
+| `opencode` | `.opencode/skills/<name>/` |
+| `claude,opencode` | `.claude/skills/<name>/` |
+| `codex,opencode` | `.agents/skills/<name>/` |
+| `claude,codex,opencode` | `.claude/skills/<name>/` and `.agents/skills/<name>/` (the same text) |
+
+- The OpenCode command `.opencode/commands/<name>.md` of a user-invoked skill stays in every case.
+- `agentic install`, `agentic upgrade`, and `agentic skills` remove the `.opencode/skills/<name>/` copy that an
+  earlier release or an OpenCode-only install wrote. The manifest records it; a file that you edited stays,
+  with a warning. The empty skill directory goes too.
+- With Claude Code and Codex both selected, two copies stay: Claude Code reads only `.claude/skills`, and Codex
+  reads only `.agents/skills`. Newer OpenCode releases keep one skill per name (the later directory wins); older
+  ones can list it twice.
+- Tradeoff: `OPENCODE_DISABLE_CLAUDE_CODE=1` or `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1` stops OpenCode from
+  reading `.claude/skills`, and `OPENCODE_DISABLE_EXTERNAL_SKILLS=1` stops it from reading `.claude/skills` and
+  `.agents/skills`. With such a switch, OpenCode does not see the pack skills of the shared copy. Do not set the
+  switch in a project with skill packs, or install with `--agent-os opencode` only.
+- The rule applies to skill packs and the `pocock` setup skill only. The skills of agentic itself and company
+  skills keep their `.opencode/skills` copy.
+
 Sources: [Codex skills](https://learn.chatgpt.com/docs/build-skills) (`agents/openai.yaml`, `policy`),
-[OpenCode skills](https://opencode.ai/docs/skills/) and [commands](https://opencode.ai/docs/commands/),
+[OpenCode skills](https://opencode.ai/docs/skills/), [commands](https://opencode.ai/docs/commands/), and
+[CLI environment variables](https://opencode.ai/docs/cli/),
 [Claude Code skills](https://docs.claude.com/en/docs/claude-code/skills).
 
 ## Name conflicts
@@ -246,7 +275,7 @@ The error names both skills. Add one of them to the `exclude` list of its pack.
 agentic removes only the files that the manifest records for the pack (`marker: skill-pack`):
 
 - `agentic skills remove`, `agentic skills update`, and `agentic upgrade` remove the files that the pack no longer
-  installs, as obsolete artifacts. `agentic skills` also removes the empty skill directories.
+  installs, as obsolete artifacts, and the empty skill directories.
 - A repeated `agentic install` removes them too, with their empty directories.
 - A file that you edited stays, with a warning. Your own skills in the same directories are never touched.
 
@@ -417,7 +446,8 @@ and need the Python packages that their `SKILL.md` names.
 
 - `cargo test --bin agentic skill_packs`: spec parsing and ids, settings and replay, flattening for every host,
   host parity (the same skills on Claude Code, Codex, and OpenCode, a user entry point for each user-invoked
-  skill, nothing left after remove), the pack's own `agents/openai.yaml`, an OpenCode command clash,
+  skill, nothing left after remove), the OpenCode copy only without Claude Code and Codex and the removal of an
+  older copy on install and upgrade, the pack's own `agents/openai.yaml`, an OpenCode command clash,
   the license copy, `select` and `exclude`, every name conflict, removal on reinstall, the offline fallback, and
   the commit lock with a local git repository.
 - `cargo test --bin agentic source`: the shared source code and the checkout of a locked commit.

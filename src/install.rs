@@ -251,19 +251,65 @@ fn merge_json(base: &mut Value, incoming: &Value) {
     }
 }
 
-pub fn configure_opencode_profile_if_needed(app: &mut App) -> crate::Result<()> {
-    if !app.selected_agent_os_contains("opencode") {
-        return Ok(());
-    }
-    let profile_id = if app.upgrade_mode {
+/// The OpenCode profile of this run: the saved one on upgrade, else `AGENTIC_OPENCODE_PROFILE` or the saved one.
+fn opencode_profile_id(app: &App) -> String {
+    if app.upgrade_mode {
         app.selected_opencode_profile.clone()
     } else {
         std::env::var("AGENTIC_OPENCODE_PROFILE")
             .ok()
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| app.selected_opencode_profile.clone())
+    }
+}
+
+/// `data` with the OpenCode profile merged in and the keys of older releases dropped.
+fn merge_opencode_profile(mut data: Value, profile: &Value) -> Value {
+    merge_json(&mut data, profile);
+    // Profiles saved by older releases still list local plugins as npm packages and pre-1.4 role names.
+    crate::legacy::drop_local_plugin_refs(&mut data);
+    crate::legacy::drop_renamed_keys(&mut data);
+    data
+}
+
+/// Releases before 16.1.0 recorded the hash of `.opencode/opencode.json` before
+/// `profile::apply_opencode` adjusted the agent list, so the next install took the file for a user
+/// edit. True when `current` is what agentic generates from the recorded content: the base config,
+/// or the base config with the profile, with the agent list of the selected profile applied.
+pub fn opencode_config_has_stale_hash(app: &App, current: &str, recorded_hash: &str) -> bool {
+    let Ok(current) = serde_json::from_str::<Value>(current) else {
+        return false;
     };
-    let profile_id = profile_id.trim().to_string();
+    let Some(base_text) = app.kb.read_file("extensions/opencode/opencode.json") else {
+        return false;
+    };
+    let mut candidates = vec![base_text.clone()];
+    let profile_id = opencode_profile_id(app);
+    if !opencode_profile_is_none(&profile_id) {
+        let base = serde_json::from_str::<Value>(&base_text);
+        let profile = opencode_profile_source(app, profile_id.trim())
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        if let (Ok(base), Some(profile)) = (base, profile) {
+            candidates.push(markers::to_pretty_json(&merge_opencode_profile(
+                base, &profile,
+            )));
+        }
+    }
+    let profile = crate::profile::resolve(app, "opencode");
+    candidates.iter().any(|text| {
+        util::sha256_hex(text.as_bytes()) == recorded_hash
+            && serde_json::from_str::<Value>(text).is_ok_and(|mut data| {
+                crate::profile::opencode_agents(&mut data, &profile);
+                data == current
+            })
+    })
+}
+
+pub fn configure_opencode_profile_if_needed(app: &mut App) -> crate::Result<()> {
+    if !app.selected_agent_os_contains("opencode") {
+        return Ok(());
+    }
+    let profile_id = opencode_profile_id(app).trim().to_string();
     if matches!(
         profile_id.as_str(),
         "none" | "None" | "skip" | "Skip" | "no" | "No"
@@ -323,10 +369,7 @@ pub fn configure_opencode_profile_if_needed(app: &mut App) -> crate::Result<()> 
         data = serde_json::json!({});
     }
     crate::upgrade_config::record_json_keys(app, &dest, &profile);
-    merge_json(&mut data, &profile);
-    // Profiles saved by older releases still list local plugins as npm packages and pre-1.4 role names.
-    crate::legacy::drop_local_plugin_refs(&mut data);
-    crate::legacy::drop_renamed_keys(&mut data);
+    let data = merge_opencode_profile(data, &profile);
     let output = markers::to_pretty_json(&data);
     let source_ref = format!("generated:opencode-profile-{profile_id}");
     if existing.as_deref() == Some(output.as_str()) {
@@ -510,14 +553,7 @@ pub fn copy_extensions(app: &mut App, project_dir: &Path) -> crate::Result<()> {
         let dest = project_dir.join(format!(".{agent_os}"));
         let mut skip_opencode_base_config = false;
         if agent_os == "opencode" {
-            let profile_id = if app.upgrade_mode {
-                app.selected_opencode_profile.clone()
-            } else {
-                std::env::var("AGENTIC_OPENCODE_PROFILE")
-                    .ok()
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or_else(|| app.selected_opencode_profile.clone())
-            };
+            let profile_id = opencode_profile_id(app);
             if opencode_profile_is_none(&profile_id)
                 && app.opencode_telegram_enabled != "true"
                 && app.opencode_agent_model_mapper_enabled != "true"
@@ -1127,6 +1163,44 @@ mod tests {
         crate::prompt::set_test_answers(&["3"]);
         configure_opencode_plugins_if_needed(&mut app).unwrap();
         assert_eq!(app.selected_opencode_profile, "openai");
+    }
+
+    #[test]
+    fn stale_opencode_config_hash_of_an_older_release_is_not_a_user_edit() {
+        // Before 16.1.0 the manifest kept the hash of the profile merge; `profile::apply_opencode`
+        // changed the agent list after that.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = test_app(tmp.path());
+        app.selected_agent_os = vec!["opencode".to_string()];
+        app.selected_opencode_profile = "openai".to_string();
+        let base_text = app
+            .kb
+            .read_file("extensions/opencode/opencode.json")
+            .unwrap();
+        let profile: Value =
+            serde_json::from_str(&opencode_profile_source(&app, "openai").unwrap()).unwrap();
+        let merged = markers::to_pretty_json(&merge_opencode_profile(
+            serde_json::from_str(&base_text).unwrap(),
+            &profile,
+        ));
+        let profile_agents = crate::profile::resolve(&app, "opencode");
+        for recorded in [&base_text, &merged] {
+            let mut data: Value = serde_json::from_str(recorded).unwrap();
+            crate::profile::opencode_agents(&mut data, &profile_agents);
+            let current = markers::to_pretty_json(&data);
+            assert_ne!(&current, recorded);
+            let hash = util::sha256_hex(recorded.as_bytes());
+            assert!(opencode_config_has_stale_hash(&app, &current, &hash));
+            // A user edit, or a hash of other content, is still a user edit.
+            data["small_model"] = serde_json::json!("mine/edit");
+            let edited = markers::to_pretty_json(&data);
+            assert!(!opencode_config_has_stale_hash(&app, &edited, &hash));
+            assert!(!opencode_config_has_stale_hash(
+                &app,
+                &current,
+                &"0".repeat(64)
+            ));
+        }
     }
 
     #[test]

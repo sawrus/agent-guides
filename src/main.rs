@@ -69,7 +69,7 @@ Usage:
   {name} list [agentos|areas|specs --area <name>]
   {name} install --project-dir <dir> [--agent-os <comma_list>] --areas <comma_list> --specializations <comma_list> [--theme auto|dark|light]
   {name} tui [--theme auto|dark|light]
-  {name} upgrade [--project-dir <path>] [--force] [--dry-run]
+  {name} upgrade [--project-dir <path>] [--force] [--dry-run] [--no-doctor]
   {name} profile list|show <id>|use <id> [--project DIR]|create <id> --from lean|team [--host claude|codex|opencode]
   {name} skills add <git-url[#ref][:skills_root]|dir> [--id <id>] [--select a,b] [--exclude x] | list | remove <id> | update [<id>]
   {name} self-install [--bin-dir <dir>] [--force] [--dry-run]
@@ -517,6 +517,10 @@ fn cmd_upgrade(app: &mut App, rest: &[String]) -> Result<()> {
             }
             "--dry-run" => {
                 app.dry_run = true;
+                i += 1;
+            }
+            "--no-doctor" => {
+                app.doctor_enabled_env = false;
                 i += 1;
             }
             "-h" | "--help" => {

@@ -246,6 +246,10 @@ fn run_sync_binary(app: &App, executable: &std::path::Path) -> crate::Result<()>
     if app.dry_run {
         command.arg("--dry-run");
     }
+    // The environment variable reaches a new binary of any version; `--no-doctor` sets it too.
+    if !app.doctor_enabled_env {
+        command.env("AGENTIC_DOCTOR", "0");
+    }
     // Avoid accidentally selecting an adjacent old development checkout after replacement.
     command.env("AGENTIC_UPGRADED_PROCESS", "1");
     let status = command.status()?;
@@ -298,6 +302,7 @@ mod tests {
             r#"#!/bin/sh
 [ "$1" = __sync-project ] || exit 8
 [ "$AGENTIC_UPGRADED_PROCESS" = 1 ] || exit 9
+[ "$AGENTIC_DOCTOR" = 0 ] || exit 10
 printf 'new embedded instructions' > "$3/AGENTS.md"
 exit 7
 "#,
@@ -307,6 +312,7 @@ exit 7
         let mut app = App::new().unwrap();
         app.project_dir = root.path().to_string_lossy().into();
         app.upgrade_force = true;
+        app.doctor_enabled_env = false;
         let error = run_sync_binary(&app, &executable).unwrap_err();
         assert_eq!(error.downcast_ref::<ChildExit>().unwrap().0, 7);
         assert_eq!(
