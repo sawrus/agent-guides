@@ -6,6 +6,118 @@ use serde_json::Value;
 
 pub const RELEASES_LATEST_API: &str =
     "https://api.github.com/repos/sawrus/agent-guides/releases/latest";
+/// The releases page redirects to `.../releases/tag/<latest>`. It is not under the REST API rate limit.
+pub const RELEASES_LATEST_PAGE: &str = "https://github.com/sawrus/agent-guides/releases/latest";
+const RELEASES_DOWNLOAD: &str = "https://github.com/sawrus/agent-guides/releases/download";
+
+/// The latest stable release tag (`vX.Y.Z`) and, when the GitHub API failed, why the page was used.
+#[derive(Debug)]
+pub struct LatestRelease {
+    pub tag: String,
+    pub api_error: Option<String>,
+}
+
+/// Optional authentication against the GitHub API rate limit: `GITHUB_TOKEN` or `GH_TOKEN`, only for
+/// github.com (not with another `GH_HOST`). The value is never printed or stored.
+fn github_api_token() -> Option<String> {
+    let host_ok = std::env::var("GH_HOST")
+        .map(|h| h.is_empty() || h == "github.com")
+        .unwrap_or(true);
+    ["GITHUB_TOKEN", "GH_TOKEN"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
+        .map(|v| v.trim().to_string())
+        .filter(|_| host_ok)
+}
+
+fn http_client(
+    timeout: Option<std::time::Duration>,
+    follow_redirects: bool,
+) -> Result<reqwest::blocking::Client, String> {
+    let mut builder = reqwest::blocking::Client::builder()
+        .user_agent(format!("agentic/{}", crate::app_version()));
+    if let Some(timeout) = timeout {
+        builder = builder.timeout(timeout).connect_timeout(timeout);
+    }
+    if !follow_redirects {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+fn latest_tag_from_api(timeout: Option<std::time::Duration>) -> Result<String, String> {
+    let client = http_client(timeout, true)?;
+    let token = github_api_token();
+    let get = |token: Option<&String>| {
+        let mut request = client.get(RELEASES_LATEST_API);
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        request.send().map_err(|e| e.to_string())
+    };
+    let mut response = get(token.as_ref())?;
+    // A bad or foreign token: retry once without it.
+    if token.is_some() && matches!(response.status().as_u16(), 401 | 403) {
+        response = get(None)?;
+    }
+    let release: Value = response
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .json()
+        .map_err(|e| e.to_string())?;
+    crate::update_check::latest_from_release(&release)
+        .map(|v| format!("v{v}"))
+        .ok_or_else(|| "no stable release tag in the API answer".to_string())
+}
+
+/// Tag from the `Location` of the releases page redirect (`.../releases/tag/v1.2.3`).
+pub fn tag_from_redirect(location: &str) -> Option<String> {
+    let rest = location.split_once("/releases/tag/")?.1;
+    let tag = rest.split(['?', '#', '/']).next()?;
+    crate::update_check::release_version(tag).map(|v| format!("v{v}"))
+}
+
+fn latest_tag_from_page(timeout: Option<std::time::Duration>) -> Result<String, String> {
+    let response = http_client(timeout, false)?
+        .head(RELEASES_LATEST_PAGE)
+        .send()
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !status.is_redirection() {
+        return Err(format!("expected a redirect, got HTTP {status}"));
+    }
+    tag_from_redirect(location).ok_or_else(|| format!("no release tag in redirect to '{location}'"))
+}
+
+/// The latest stable release. The GitHub API comes first; when it fails (rate limit 403/429, network),
+/// the redirect of the releases page gives the tag without an API call.
+pub fn latest_release(timeout: Option<std::time::Duration>) -> Result<LatestRelease, String> {
+    match latest_tag_from_api(timeout) {
+        Ok(tag) => Ok(LatestRelease {
+            tag,
+            api_error: None,
+        }),
+        Err(api_error) => match latest_tag_from_page(timeout) {
+            Ok(tag) => Ok(LatestRelease {
+                tag,
+                api_error: Some(api_error),
+            }),
+            Err(page_error) => Err(format!(
+                "GitHub API: {api_error}; releases page: {page_error}"
+            )),
+        },
+    }
+}
+
+/// Direct download link of this platform's asset; github.com/.../releases/download has no API rate limit.
+pub fn release_asset_url(tag: &str) -> String {
+    format!("{RELEASES_DOWNLOAD}/{tag}/{}", release_asset_name())
+}
 
 pub fn release_asset_name() -> String {
     let os = match std::env::consts::OS {
@@ -120,7 +232,10 @@ pub fn upgrade_binary(app: &mut App) -> crate::Result<Option<std::path::PathBuf>
     ui::log(app, "Checking latest release on GitHub...");
 
     if app.dry_run {
-        ui::log(app, &format!("DRY-RUN query {RELEASES_LATEST_API}"));
+        ui::log(
+            app,
+            &format!("DRY-RUN query {RELEASES_LATEST_API} (fallback {RELEASES_LATEST_PAGE})"),
+        );
         ui::log(
             app,
             &format!("DRY-RUN download asset {}", release_asset_name()),
@@ -128,55 +243,44 @@ pub fn upgrade_binary(app: &mut App) -> crate::Result<Option<std::path::PathBuf>
         return Ok(None);
     }
 
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(format!("agentic/{}", crate::app_version()))
-        .build()?;
-    let release: Value = client
-        .get(RELEASES_LATEST_API)
-        .send()
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| -> crate::AnyError { format!("Failed to query GitHub releases: {e}").into() })?
-        .json()?;
-
-    let tag = release
-        .get("tag_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    if tag.is_empty() {
-        ui::warn(app, "No release tag found; skipping binary upgrade");
-        return Ok(None);
+    let latest = latest_release(None).map_err(|e| -> crate::AnyError {
+        format!(
+            "Failed to find the latest GitHub release: {e}. Set GITHUB_TOKEN or GH_TOKEN to raise the \
+             GitHub API rate limit, or AGENTIC_SKIP_BINARY_UPGRADE=1 to refresh only the project."
+        )
+        .into()
+    })?;
+    if let Some(api_error) = &latest.api_error {
+        ui::warn(
+            app,
+            &format!("GitHub API unavailable ({api_error}); took the latest release from {RELEASES_LATEST_PAGE}"),
+        );
     }
+    let tag = latest.tag;
     if !is_newer_version(&crate::app_version(), &tag) {
         ui::log(app, &format!("Already up to date ({tag})"));
         return Ok(None);
     }
 
     let asset_name = release_asset_name();
-    let asset_url = release
-        .get("assets")
-        .and_then(|v| v.as_array())
-        .and_then(|assets| {
-            assets
-                .iter()
-                .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(asset_name.as_str()))
-        })
-        .and_then(|a| a.get("browser_download_url"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let Some(asset_url) = asset_url else {
+    let asset_url = release_asset_url(&tag);
+    ui::log(app, &format!("Downloading {asset_url}"));
+    let client = http_client(None, true)?;
+    let response = client
+        .get(&asset_url)
+        .send()
+        .map_err(|e| -> crate::AnyError {
+            format!("Failed to download release asset: {e}").into()
+        })?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
         ui::warn(
             app,
             &format!("Release {tag} has no asset '{asset_name}'; skipping binary upgrade"),
         );
         return Ok(None);
-    };
-
-    ui::log(app, &format!("Downloading {asset_url}"));
-    let bytes = client
-        .get(&asset_url)
-        .send()
-        .and_then(|r| r.error_for_status())
+    }
+    let bytes = response
+        .error_for_status()
         .map_err(|e| -> crate::AnyError {
             format!("Failed to download release asset: {e}").into()
         })?
@@ -350,6 +454,34 @@ exit 7
         let extracted = extract_binary_from_tar_gz(&bytes).unwrap();
         assert_eq!(extracted, b"fake-binary-content");
         assert!(extract_binary_from_tar_gz(b"not an archive").is_err());
+    }
+
+    #[test]
+    fn tag_from_releases_page_redirect() {
+        let base = "https://github.com/sawrus/agent-guides/releases";
+        assert_eq!(
+            tag_from_redirect(&format!("{base}/tag/v16.2.0")).as_deref(),
+            Some("v16.2.0")
+        );
+        assert_eq!(
+            tag_from_redirect(&format!("{base}/tag/16.2.0?x=1")).as_deref(),
+            Some("v16.2.0")
+        );
+        // No release yet: GitHub redirects to the release list.
+        assert_eq!(tag_from_redirect(base), None);
+        assert_eq!(tag_from_redirect(&format!("{base}/tag/v17.0.0-rc.1")), None);
+        assert_eq!(tag_from_redirect(""), None);
+    }
+
+    #[test]
+    fn asset_url_points_to_direct_download() {
+        assert_eq!(
+            release_asset_url("v16.2.0"),
+            format!(
+                "https://github.com/sawrus/agent-guides/releases/download/v16.2.0/{}",
+                release_asset_name()
+            )
+        );
     }
 
     #[test]

@@ -134,6 +134,10 @@ the new executable. Recognizable legacy artifacts are adopted; non-overlapping
 local edits are merged. Conflicts are replaced after backup, and fully user-owned
 instructions are preserved. `--force` rebuilds Agentic artifacts without prompts,
 using manifest settings or `default + software.general` when settings are unavailable.
+To find the latest release, `upgrade` asks the GitHub API (with `GITHUB_TOKEN` or `GH_TOKEN`, if set, only for
+github.com). When the API fails, for example with `403 rate limit exceeded`, it takes the tag from the redirect of
+`https://github.com/sawrus/agent-guides/releases/latest` and prints a warning. This page has no API rate limit. The
+binary comes from the direct link `https://github.com/sawrus/agent-guides/releases/download/<tag>/<asset>`.
 `AGENTIC_SKIP_BINARY_UPGRADE=1` skips the GitHub release query and the binary replacement: `upgrade` only
 refreshes the project (offline machines, CI, a pinned binary). `--no-doctor` (or `AGENTIC_DOCTOR=0`) skips the
 doctor smoke checks after the synchronization, also in the new binary after a binary upgrade.

@@ -1,5 +1,13 @@
 # Changelog
 
+## v16.3.0
+
+- `agentic upgrade` no longer stops with `Failed to query GitHub releases: ... 403 rate limit exceeded`. The GitHub
+  API allows 60 requests per hour per IP without a token. `upgrade` now sends `GITHUB_TOKEN` or `GH_TOKEN` (only to
+  github.com, as the upgrade reminder does). When the API fails, it takes the latest tag from the redirect of
+  `https://github.com/sawrus/agent-guides/releases/latest`, which has no API rate limit, and prints a warning. The
+  binary comes from the direct `releases/download/<tag>/<asset>` link. The upgrade reminder uses the same lookup.
+
 ## v16.2.0
 
 - `agentic doctor`: the Claude Code smoke no longer fails with "reported integration errors" when the smoke
