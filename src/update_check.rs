@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const DEFAULT_INTERVAL_DAYS: u64 = 7;
-/// Total time for the release lookup, so a slow network cannot hold up a session start.
+/// Time for each request of the release lookup, so a slow network cannot hold up a session start.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(2);
 const DAY: i64 = 86_400;
 
@@ -95,7 +95,7 @@ pub fn interval_days(config_json: &Path, env: Option<&str>) -> u64 {
 }
 
 /// Strict `X.Y.Z` with an optional `v`; `None` for pre-releases (`-rc.1`), build metadata, or junk.
-fn release_version(tag: &str) -> Option<String> {
+pub(crate) fn release_version(tag: &str) -> Option<String> {
     let v = tag.trim().trim_start_matches('v');
     let parts: Vec<&str> = v.split('.').collect();
     let ok = parts.len() == 3
@@ -159,34 +159,10 @@ fn release_fetcher() -> Option<String> {
     if let Ok(tag) = std::env::var("AGENTIC_UPDATE_CHECK_LATEST") {
         return Some(tag);
     }
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(format!("agentic/{}", crate::app_version()))
-        .timeout(FETCH_TIMEOUT)
-        .connect_timeout(FETCH_TIMEOUT)
-        .build()
-        .ok()?;
-    // Optional auth against the API rate limit; the value is never printed or stored. It goes only to
-    // github.com (not with another GH_HOST), and a 401/403 with a token retries once without it.
-    let host_ok = std::env::var("GH_HOST")
-        .map(|h| h.is_empty() || h == "github.com")
-        .unwrap_or(true);
-    let token = ["GITHUB_TOKEN", "GH_TOKEN"]
-        .iter()
-        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
-        .filter(|_| host_ok);
-    let get = |token: Option<&String>| {
-        let mut request = client.get(crate::upgrade::RELEASES_LATEST_API);
-        if let Some(token) = token {
-            request = request.bearer_auth(token);
-        }
-        request.send().ok()
-    };
-    let mut response = get(token.as_ref())?;
-    if token.is_some() && matches!(response.status().as_u16(), 401 | 403) {
-        response = get(None)?;
-    }
-    let release: Value = response.error_for_status().ok()?.json().ok()?;
-    latest_from_release(&release).map(|v| format!("v{v}"))
+    // GitHub API (optional GITHUB_TOKEN/GH_TOKEN), then the releases page redirect on a rate limit.
+    crate::upgrade::latest_release(Some(FETCH_TIMEOUT))
+        .ok()
+        .map(|latest| latest.tag)
 }
 
 fn message(notice: &Notice) -> String {
