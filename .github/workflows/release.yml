@@ -135,10 +135,12 @@ jobs:
 
   npm:
     needs: release
+    runs-on: ubuntu-latest
     permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/publish-npm.yml
-    with:
-      tag: ${{ github.ref_name }}
-    secrets: inherit
+      actions: write
+    steps:
+      # A separate run of publish-npm.yml, not a reusable call: npm trusted publishing matches that file name.
+      - name: Start publish-npm.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run publish-npm.yml -R "${{ github.repository }}" --ref "${{ github.ref_name }}" -f tag="${{ github.ref_name }}"
