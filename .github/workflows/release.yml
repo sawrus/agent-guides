@@ -155,3 +155,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run publish-npm.yml -R "${{ github.repository }}" --ref "${{ github.ref_name }}" -f tag="${{ github.ref_name }}"
+
+  # Checks the published release as users get it (public URLs, checksums, binaries, npm latest) and opens an
+  # issue when something is wrong. Also runnable alone: gh workflow run verify-release.yml -f tag=vX.Y.Z
+  verify:
+    needs: [release, npm]
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    uses: ./.github/workflows/verify-release.yml
+    with:
+      tag: ${{ github.ref_name }}

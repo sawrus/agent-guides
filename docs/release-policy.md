@@ -1,5 +1,7 @@
 ---
 covers:
+  - .github/workflows/release.yml
+  - .github/workflows/verify-release.yml
   - Cargo.toml
   - package.json
   - Makefile
@@ -38,10 +40,32 @@ If one PR mixes kinds, the largest kind wins: a feature with fixes is MAJOR.
 3. Open the PR. CI must pass on Linux, macOS, and Windows.
 4. After the merge, tag the merge commit `vX.Y.Z` and push the tag. `release.yml` builds the binaries, creates
    the GitHub release and starts `publish-npm.yml`, which publishes the npm package (it skips a version that is
-   already on npm). Replace the generated release notes with the CHANGELOG section.
+   already on npm), then calls `verify-release.yml` (see Release verification). Replace the generated release notes with the CHANGELOG section.
 
 ## npm publishing
 
 `publish-npm.yml` publishes with npm trusted publishing (OIDC); there is no npm token to renew. The trusted
 publisher of `@jetrabbits/agentic` on npmjs.com is GitHub Actions, `sawrus/agent-guides`, workflow
 `publish-npm.yml`. To publish a tag again: `gh workflow run publish-npm.yml --ref vX.Y.Z -f tag=vX.Y.Z`.
+
+## Release verification
+
+Past failures went unnoticed: npm publishing failed for five releases, and the x86_64 binary crashed on CPUs
+without AVX. After each release, `release.yml` calls `verify-release.yml` (after the `release` and `npm` jobs).
+It checks what users get:
+
+- Each asset is downloaded from the public URL `https://github.com/sawrus/agent-guides/releases/download/<tag>/`
+  (not from workflow artifacts), with retries for CDN lag, and compared with `SHA256SUMS`.
+- `agentic --version` must print the tag. It runs on Linux x86_64 (natively, and under `qemu-x86_64 -cpu
+  Nehalem` with `agentic upgrade`), Linux aarch64 (QEMU), macOS arm64, macOS x86_64 (Rosetta; a file check when
+  Rosetta is missing), and Windows.
+- A job polls the npm registry (every 30 s, up to 20 min) until the `latest` tag of `@jetrabbits/agentic` equals
+  the tag version.
+
+When any check fails, the `report` job opens the issue `Release <tag> verification failed` with the run URL and
+the failed jobs. It does not open a second issue while one with the same title is open. Close the issue after the
+fix.
+
+To verify an existing tag again, without a rebuild:
+`gh workflow run verify-release.yml --ref main -f tag=vX.Y.Z`. (`workflow_dispatch` works only for a workflow
+file that is on the default branch.)

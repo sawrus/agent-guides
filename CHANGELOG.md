@@ -1,5 +1,16 @@
 # Changelog
 
+## v16.6.1
+
+- After each release, CI now checks what users get. The new `verify-release.yml` downloads every asset from the
+  public release URL (with retries for CDN lag), compares it with `SHA256SUMS`, and runs the binary: Linux x86_64
+  natively and under `qemu-x86_64 -cpu Nehalem` (no AVX, with `agentic upgrade`), Linux aarch64 under QEMU, macOS
+  arm64, macOS x86_64 under Rosetta (a file check when Rosetta is missing), and Windows. `--version` must equal
+  the tag. A second job waits up to 20 minutes until npm `latest` of `@jetrabbits/agentic` equals the tag. On
+  failure, a `report` job opens the GitHub issue `Release <tag> verification failed`. `release.yml` calls it after
+  the `release` and `npm` jobs. To check a tag again: `gh workflow run verify-release.yml -f tag=vX.Y.Z`. See
+  `docs/release-policy.md` (Release verification).
+
 ## v16.6.0
 
 - `agentic upgrade`, the npm launcher, and the `install` script now check every downloaded release archive
