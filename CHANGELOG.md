@@ -1,5 +1,13 @@
 # Changelog
 
+## v16.5.0
+
+- The Linux x86_64 release binary (`agentic-x86_64-unknown-linux-musl`) no longer dies with `Illegal instruction`
+  on CPUs without AVX (older servers, QEMU/KVM VMs with a basic CPU model). Ubuntu's `musl-gcc` compiled the CPU
+  detection of `ring` with an AVX instruction, so the first HTTPS request (`agentic upgrade`, the upgrade reminder)
+  crashed. The release now builds this target with `cargo zigbuild`. CI builds it the same way for every pull
+  request and runs `agentic upgrade` under `qemu-x86_64 -cpu Nehalem`, a CPU model without AVX.
+
 ## v16.4.0
 
 - `agentic upgrade` and the upgrade reminder now take the latest release from the redirect of

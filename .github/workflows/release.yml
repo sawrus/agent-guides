@@ -45,9 +45,40 @@ jobs:
         if: matrix.target == 'aarch64-unknown-linux-musl'
         run: cross build --release --target ${{ matrix.target }}
 
+      # musl-gcc from Ubuntu compiled ring's C CPU detection (OPENSSL_cpuid_setup) with an AVX instruction, so
+      # the binary died with SIGILL on the first HTTPS request on CPUs without AVX. zig cc builds baseline x86-64.
+      - name: Install zig and cargo-zigbuild (x86_64 musl)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.17.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+
+      - name: Install cargo-zigbuild (x86_64 musl)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      - name: Build (zig for x86_64 musl)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: cargo zigbuild --release --target ${{ matrix.target }}
+
       - name: Build (native)
-        if: matrix.target != 'aarch64-unknown-linux-musl'
+        if: matrix.target != 'aarch64-unknown-linux-musl' && matrix.target != 'x86_64-unknown-linux-musl'
         run: cargo build --release --target ${{ matrix.target }}
+
+      # The first HTTPS request runs ring's CPU detection. QEMU's Nehalem model has no AVX, so an AVX
+      # instruction stops the release here (SIGILL) instead of on a user's machine.
+      - name: Smoke on a CPU without AVX (x86_64 musl)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          work=$(mktemp -d)
+          cp "target/${{ matrix.target }}/release/agentic" "$work/agentic"
+          cd "$work"
+          AGENTIC_DOCTOR=0 qemu-x86_64 -cpu Nehalem ./agentic upgrade
 
       - name: Package (unix)
         if: runner.os != 'Windows'

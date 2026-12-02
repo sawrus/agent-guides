@@ -75,3 +75,34 @@ jobs:
         uses: taiki-e/install-action@cargo-llvm-cov
       - name: Coverage gate (80% lines)
         run: cargo llvm-cov --fail-under-lines 80 --summary-only
+
+  # Same build as the x86_64 musl release asset, run on a CPU model without AVX (see release.yml).
+  musl-no-avx:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-unknown-linux-musl
+      - name: Install zig
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.17.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      - name: Install cargo-zigbuild
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - name: Build
+        run: cargo zigbuild --release --target x86_64-unknown-linux-musl
+      - name: Smoke on a CPU without AVX
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          work=$(mktemp -d)
+          cp target/x86_64-unknown-linux-musl/release/agentic "$work/agentic"
+          cd "$work"
+          AGENTIC_DOCTOR=0 qemu-x86_64 -cpu Nehalem ./agentic upgrade
