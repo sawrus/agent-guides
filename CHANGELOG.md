@@ -1,5 +1,12 @@
 # Changelog
 
+## v16.4.0
+
+- `agentic upgrade` and the upgrade reminder now take the latest release from the redirect of
+  `https://github.com/sawrus/agent-guides/releases/latest` first. This page has no GitHub API rate limit, so
+  machines behind one shared IP no longer use up the 60 API requests per hour. The GitHub API (with
+  `GITHUB_TOKEN` or `GH_TOKEN`, if set) is now the fallback, and `upgrade` prints a warning when it is used.
+
 ## v16.3.0
 
 - `agentic upgrade` no longer stops with `Failed to query GitHub releases: ... 403 rate limit exceeded`. The GitHub
