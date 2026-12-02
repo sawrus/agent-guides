@@ -10,11 +10,11 @@ pub const RELEASES_LATEST_API: &str =
 pub const RELEASES_LATEST_PAGE: &str = "https://github.com/sawrus/agent-guides/releases/latest";
 const RELEASES_DOWNLOAD: &str = "https://github.com/sawrus/agent-guides/releases/download";
 
-/// The latest stable release tag (`vX.Y.Z`) and, when the GitHub API failed, why the page was used.
+/// The latest stable release tag (`vX.Y.Z`) and, when the releases page failed, why the API was used.
 #[derive(Debug)]
 pub struct LatestRelease {
     pub tag: String,
-    pub api_error: Option<String>,
+    pub page_error: Option<String>,
 }
 
 /// Optional authentication against the GitHub API rate limit: `GITHUB_TOKEN` or `GH_TOKEN`, only for
@@ -94,21 +94,21 @@ fn latest_tag_from_page(timeout: Option<std::time::Duration>) -> Result<String, 
     tag_from_redirect(location).ok_or_else(|| format!("no release tag in redirect to '{location}'"))
 }
 
-/// The latest stable release. The GitHub API comes first; when it fails (rate limit 403/429, network),
-/// the redirect of the releases page gives the tag without an API call.
+/// The latest stable release. The redirect of the releases page comes first: it has no API rate limit
+/// (60 requests per hour per IP without a token). The GitHub API is the fallback when the page fails.
 pub fn latest_release(timeout: Option<std::time::Duration>) -> Result<LatestRelease, String> {
-    match latest_tag_from_api(timeout) {
+    match latest_tag_from_page(timeout) {
         Ok(tag) => Ok(LatestRelease {
             tag,
-            api_error: None,
+            page_error: None,
         }),
-        Err(api_error) => match latest_tag_from_page(timeout) {
+        Err(page_error) => match latest_tag_from_api(timeout) {
             Ok(tag) => Ok(LatestRelease {
                 tag,
-                api_error: Some(api_error),
+                page_error: Some(page_error),
             }),
-            Err(page_error) => Err(format!(
-                "GitHub API: {api_error}; releases page: {page_error}"
+            Err(api_error) => Err(format!(
+                "releases page: {page_error}; GitHub API: {api_error}"
             )),
         },
     }
@@ -234,7 +234,7 @@ pub fn upgrade_binary(app: &mut App) -> crate::Result<Option<std::path::PathBuf>
     if app.dry_run {
         ui::log(
             app,
-            &format!("DRY-RUN query {RELEASES_LATEST_API} (fallback {RELEASES_LATEST_PAGE})"),
+            &format!("DRY-RUN query {RELEASES_LATEST_PAGE} (fallback {RELEASES_LATEST_API})"),
         );
         ui::log(
             app,
@@ -250,10 +250,10 @@ pub fn upgrade_binary(app: &mut App) -> crate::Result<Option<std::path::PathBuf>
         )
         .into()
     })?;
-    if let Some(api_error) = &latest.api_error {
+    if let Some(page_error) = &latest.page_error {
         ui::warn(
             app,
-            &format!("GitHub API unavailable ({api_error}); took the latest release from {RELEASES_LATEST_PAGE}"),
+            &format!("{RELEASES_LATEST_PAGE} unavailable ({page_error}); took the latest release from the GitHub API"),
         );
     }
     let tag = latest.tag;

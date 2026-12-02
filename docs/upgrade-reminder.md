@@ -41,10 +41,10 @@ agent runs it only after you answer yes. To refresh files without a binary updat
 - `~/.config/agentic/config.json`: `{"update_check": {"interval_days": 7}}`. `0` turns the reminder off. Other
   keys in the file stay as they are. There is no `agentic config` command; edit the file.
 - `AGENTIC_UPDATE_CHECK=0` (also `off`, `false`, `no`) turns it off for one shell or CI, whatever the file says.
-- `GITHUB_TOKEN` or `GH_TOKEN` is optional authentication for the GitHub API rate limit. agentic sends it only
+- `GITHUB_TOKEN` or `GH_TOKEN` is optional authentication for the GitHub API fallback. agentic sends it only
   to github.com (not when `GH_HOST` names another host), retries once without it on 401 or 403, and never prints
-  or stores it. When the API fails (for example on the rate limit), agentic takes the tag from the redirect of
-  the `releases/latest` page, which has no API rate limit. `agentic upgrade` uses the same lookup.
+  or stores it. agentic asks the API only when the redirect of the `releases/latest` page fails; the page has no
+  API rate limit. `agentic upgrade` uses the same lookup.
 
 ## State and snooze
 

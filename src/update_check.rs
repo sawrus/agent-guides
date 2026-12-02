@@ -159,7 +159,7 @@ fn release_fetcher() -> Option<String> {
     if let Ok(tag) = std::env::var("AGENTIC_UPDATE_CHECK_LATEST") {
         return Some(tag);
     }
-    // GitHub API (optional GITHUB_TOKEN/GH_TOKEN), then the releases page redirect on a rate limit.
+    // The releases page redirect (no API rate limit), then the GitHub API (optional GITHUB_TOKEN/GH_TOKEN).
     crate::upgrade::latest_release(Some(FETCH_TIMEOUT))
         .ok()
         .map(|latest| latest.tag)
