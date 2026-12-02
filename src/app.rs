@@ -27,6 +27,8 @@ pub struct App {
 
     pub upgrade_mode: bool,
     pub upgrade_force: bool,
+    /// Release tag (`vX.Y.Z`) pinned by `upgrade --version`; `None` means the latest release.
+    pub upgrade_version: Option<String>,
     pub upgrade_actions: Vec<String>,
     pub config_owned_keys: std::collections::BTreeMap<String, Vec<String>>,
     /// Owned config keys removed in this run; the manifest stops claiming them.
@@ -128,6 +130,7 @@ impl App {
             install_settings_replay: false,
             upgrade_mode: false,
             upgrade_force: false,
+            upgrade_version: None,
             upgrade_actions: Vec::new(),
             config_owned_keys: std::collections::BTreeMap::new(),
             config_released_keys: std::collections::BTreeMap::new(),
