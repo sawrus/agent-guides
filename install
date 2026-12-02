@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Agentic bootstrap installer: downloads the prebuilt self-contained binary
-# from GitHub Releases for the current platform and installs it via
-# `agentic self-install`.
+# from GitHub Releases for the current platform, checks it against the
+# release SHA256SUMS, and installs it via `agentic self-install`.
 
 set -euo pipefail
 
@@ -21,6 +21,27 @@ download() {
   else
     fail "curl or wget is required for install bootstrap"
   fi
+}
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d' ' -f1
+  else
+    fail "sha256sum or shasum is required to check the release archive"
+  fi
+}
+
+# Fail closed: the archive must match its line in the release SHA256SUMS.
+verify_archive() {
+  local archive="$1" sums="$2" asset="$3" expected actual
+  expected="$(tr -d '\r' < "$sums" | awk -v a="$asset" '{ n = $2; sub(/^\*/, "", n) } n == a { print tolower($1); exit }')"
+  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || fail "SHA256SUMS has no SHA-256 line for $asset"
+  actual="$(sha256_of "$archive")"
+  [[ "$actual" == "$expected" ]] \
+    || fail "SHA-256 of $asset does not match SHA256SUMS (expected $expected, got $actual); not installed"
+  log "Checked $asset against SHA256SUMS"
 }
 
 detect_target() {
@@ -52,6 +73,9 @@ main() {
   url="https://github.com/$REPO/releases/download/$tag/$asset"
   log "Downloading $url"
   download "$url" "$tmp_dir/$asset"
+  download "https://github.com/$REPO/releases/download/$tag/SHA256SUMS" "$tmp_dir/SHA256SUMS" \
+    || fail "Could not download SHA256SUMS of $tag; not installed"
+  verify_archive "$tmp_dir/$asset" "$tmp_dir/SHA256SUMS" "$asset"
   tar -xzf "$tmp_dir/$asset" -C "$tmp_dir"
   [[ -f "$tmp_dir/agentic" ]] || fail "Archive did not contain the agentic binary"
   chmod +x "$tmp_dir/agentic"

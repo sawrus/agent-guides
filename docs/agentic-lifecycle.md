@@ -52,8 +52,9 @@ replacement uses the newly embedded payload unless `AGENTIC_KB_DIR` is explicit.
 agentic upgrade [--project-dir <path>] [--force] [--dry-run]
 ```
 
-Upgrade fetches the latest GitHub release, validates its executable, replaces the
-installed binary, and launches project synchronization using the new executable.
+Upgrade fetches the latest GitHub release, checks the archive against the release
+`SHA256SUMS` (fail closed: a missing list, a missing line, or another hash stops the
+upgrade), validates its executable, replaces the installed binary, and launches project synchronization using the new executable.
 It synchronizes even when the installed binary is already current. By default the
 target is the current directory; `--project-dir` selects an explicit project.
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## v16.6.0
+
+- `agentic upgrade`, the npm launcher, and the `install` script now check every downloaded release archive
+  against the `SHA256SUMS` file of the same release before extraction. Before, a corrupted or replaced download
+  was installed if it only looked like an executable. The check fails closed: a missing `SHA256SUMS`, a missing
+  line for the asset, or another hash stops the install, and `upgrade` keeps the installed binary.
+- Releases now have signed build provenance (GitHub artifact attestations) for each archive. Check a download
+  with `gh attestation verify <archive> -R sawrus/agent-guides`. See `docs/agentic-reference.md` (Verify a
+  release binary).
+
 ## v16.5.1
 
 - The npm package is published with npm trusted publishing (OIDC) instead of the `NPM_TOKEN` secret. The token

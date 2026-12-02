@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // Thin npm launcher for the self-contained agentic Rust binary.
 // On first run it downloads the release asset matching this package version
-// from GitHub Releases into a per-version cache, then executes it.
+// from GitHub Releases into a per-version cache, checks it against the
+// release SHA256SUMS, then executes it.
 
 "use strict";
 
 const { spawnSync, execFileSync } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const https = require("node:https");
 const os = require("node:os");
@@ -70,19 +72,50 @@ function download(url, dest, redirects = 0) {
   });
 }
 
+// Expected lowercase SHA-256 of `asset` in a sha256sum/shasum list. Accepts uppercase hex (PowerShell),
+// the `*` binary-mode marker, CRLF line ends and a UTF-8 BOM.
+function expectedSha256(sums, asset) {
+  for (const raw of sums.replace(/^\uFEFF/, "").split("\n")) {
+    const match = /^([0-9A-Fa-f]{64})\s+\*?(.+)$/.exec(raw.trim());
+    if (match && match[2] === asset) return match[1].toLowerCase();
+  }
+  return null;
+}
+
+function verifyArchive(archive, sumsFile, asset) {
+  const expected = expectedSha256(fs.readFileSync(sumsFile, "utf8"), asset);
+  if (!expected) throw new Error(`SHA256SUMS has no SHA-256 line for ${asset}`);
+  const actual = crypto.createHash("sha256").update(fs.readFileSync(archive)).digest("hex");
+  if (actual !== expected) {
+    throw new Error(`SHA-256 of ${asset} does not match SHA256SUMS: expected ${expected}, got ${actual}`);
+  }
+}
+
 async function ensureBinary() {
   const binary = binaryPath();
   if (process.env.AGENTIC_NPM_BINARY) return process.env.AGENTIC_NPM_BINARY;
   if (fs.existsSync(binary)) return binary;
 
   const asset = assetName();
-  const url = `https://github.com/${REPO}/releases/download/v${VERSION}/${asset}`;
+  const base = `https://github.com/${REPO}/releases/download/v${VERSION}`;
+  const url = `${base}/${asset}`;
   const dir = cacheDir();
   fs.mkdirSync(dir, { recursive: true });
   const archive = path.join(dir, asset);
+  const sumsFile = path.join(dir, "SHA256SUMS");
 
   console.error(`[agentic] Downloading ${url}`);
   await download(url, archive);
+  // Fail closed: never extract an archive that does not match the release checksums.
+  try {
+    await download(`${base}/SHA256SUMS`, sumsFile);
+    verifyArchive(archive, sumsFile, asset);
+  } catch (err) {
+    fs.rmSync(archive, { force: true });
+    fs.rmSync(sumsFile, { force: true });
+    fail(`Checksum check failed, the binary was not installed: ${err.message}`);
+  }
+  fs.rmSync(sumsFile, { force: true });
 
   // tar handles both .tar.gz and .zip (bsdtar) on linux/macos/windows 10+.
   try {
