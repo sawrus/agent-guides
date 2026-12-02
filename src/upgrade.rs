@@ -114,6 +114,38 @@ pub fn latest_release(timeout: Option<std::time::Duration>) -> Result<LatestRele
     }
 }
 
+/// The oldest release that has a Rust binary and `SHA256SUMS`; older releases are the Bash tool.
+const MIN_PINNED_VERSION: (u64, u64, u64) = (0, 7, 0);
+
+fn parse_semver(text: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = text.split('.');
+    let mut next = || -> Option<u64> {
+        let p = parts.next()?;
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        p.parse().ok()
+    };
+    let version = (next()?, next()?, next()?);
+    parts.next().is_none().then_some(version)
+}
+
+/// Validate the value of `upgrade --version` (`X.Y.Z` or `vX.Y.Z`, digits only) and return the tag `vX.Y.Z`.
+/// Rejects releases before 0.7.0: they are the old Bash tool without `SHA256SUMS`.
+pub fn parse_release_tag(value: &str) -> Result<String, String> {
+    let digits = value.strip_prefix('v').unwrap_or(value);
+    let version = parse_semver(digits).ok_or_else(|| {
+        format!("Invalid --version '{value}': use X.Y.Z or vX.Y.Z with digits only, for example v16.5.0")
+    })?;
+    if version < MIN_PINNED_VERSION {
+        return Err(format!(
+            "Release v{digits} is too old for --version: releases before v0.7.0 are the old Bash tool \
+             without SHA256SUMS. Use v0.7.0 or newer."
+        ));
+    }
+    Ok(format!("v{digits}"))
+}
+
 /// Direct download link of this platform's asset; github.com/.../releases/download has no API rate limit.
 pub fn release_asset_url(tag: &str) -> String {
     format!("{RELEASES_DOWNLOAD}/{tag}/{}", release_asset_name())
@@ -279,8 +311,22 @@ pub fn upgrade_binary(app: &mut App) -> crate::Result<Option<std::path::PathBuf>
         app,
         &format!("Current version: {}", crate::app_version_label()),
     );
-    ui::log(app, "Checking latest release on GitHub...");
+    let pinned = app.upgrade_version.clone();
+    if let Some(tag) = &pinned {
+        ui::log(app, &format!("Pinned release: {tag}"));
+    } else {
+        ui::log(app, "Checking latest release on GitHub...");
+    }
 
+    if app.dry_run && pinned.is_some() {
+        let tag = pinned.as_deref().unwrap_or_default();
+        ui::log(app, &format!("DRY-RUN download {}", release_asset_url(tag)));
+        ui::log(
+            app,
+            &format!("DRY-RUN check it against {}", release_sums_url(tag)),
+        );
+        return Ok(None);
+    }
     if app.dry_run {
         ui::log(
             app,
@@ -296,24 +342,39 @@ pub fn upgrade_binary(app: &mut App) -> crate::Result<Option<std::path::PathBuf>
         return Ok(None);
     }
 
-    let latest = latest_release(None).map_err(|e| -> crate::AnyError {
-        format!(
-            "Failed to find the latest GitHub release: {e}. Set GITHUB_TOKEN or GH_TOKEN to raise the \
-             GitHub API rate limit, or AGENTIC_SKIP_BINARY_UPGRADE=1 to refresh only the project."
-        )
-        .into()
-    })?;
-    if let Some(page_error) = &latest.page_error {
-        ui::warn(
-            app,
-            &format!("{RELEASES_LATEST_PAGE} unavailable ({page_error}); took the latest release from the GitHub API"),
-        );
-    }
-    let tag = latest.tag;
-    if !is_newer_version(&crate::app_version(), &tag) {
-        ui::log(app, &format!("Already up to date ({tag})"));
-        return Ok(None);
-    }
+    let tag = if let Some(tag) = pinned.clone() {
+        let current = crate::app_version();
+        if parse_semver(&current) == parse_semver(tag.trim_start_matches('v')) {
+            ui::log(app, &format!("Already at {tag}"));
+            return Ok(None);
+        }
+        if is_newer_version(&tag, &current) {
+            ui::log(
+                app,
+                &format!("Downgrade: {tag} is older than the installed v{current}"),
+            );
+        }
+        tag
+    } else {
+        let latest = latest_release(None).map_err(|e| -> crate::AnyError {
+            format!(
+                "Failed to find the latest GitHub release: {e}. Set GITHUB_TOKEN or GH_TOKEN to raise the \
+                 GitHub API rate limit, or AGENTIC_SKIP_BINARY_UPGRADE=1 to refresh only the project."
+            )
+            .into()
+        })?;
+        if let Some(page_error) = &latest.page_error {
+            ui::warn(
+                app,
+                &format!("{RELEASES_LATEST_PAGE} unavailable ({page_error}); took the latest release from the GitHub API"),
+            );
+        }
+        if !is_newer_version(&crate::app_version(), &latest.tag) {
+            ui::log(app, &format!("Already up to date ({})", latest.tag));
+            return Ok(None);
+        }
+        latest.tag
+    };
 
     let asset_name = release_asset_name();
     let asset_url = release_asset_url(&tag);
@@ -326,6 +387,13 @@ pub fn upgrade_binary(app: &mut App) -> crate::Result<Option<std::path::PathBuf>
             format!("Failed to download release asset: {e}").into()
         })?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
+        if pinned.is_some() {
+            return Err(format!(
+                "Release {tag} or its asset '{asset_name}' was not found at {asset_url}. \
+                 The binary was not replaced."
+            )
+            .into());
+        }
         ui::warn(
             app,
             &format!("Release {tag} has no asset '{asset_name}'; skipping binary upgrade"),
@@ -429,6 +497,35 @@ pub fn sync_with_new_binary(app: &App, executable: &std::path::Path) -> crate::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_tag_parsing() {
+        assert_eq!(parse_release_tag("16.5.0").unwrap(), "v16.5.0");
+        assert_eq!(parse_release_tag("v16.5.0").unwrap(), "v16.5.0");
+        assert_eq!(parse_release_tag("v0.7.0").unwrap(), "v0.7.0");
+        assert_eq!(parse_release_tag("0.10.3").unwrap(), "v0.10.3");
+        for bad in [
+            "",
+            "v",
+            "16",
+            "16.5",
+            "16.5.0.1",
+            "v16.5.x",
+            "latest",
+            "vv16.5.0",
+            "16.5.0-rc1",
+            "+1.2.3",
+            "1..3",
+            " 16.5.0",
+            "../1.2.3",
+            "v-1.2.3",
+        ] {
+            assert!(parse_release_tag(bad).is_err(), "{bad}");
+        }
+        let old = parse_release_tag("v0.6.9").unwrap_err();
+        assert!(old.contains("v0.7.0"), "{old}");
+        assert!(parse_release_tag("0.6.99").is_err());
+    }
 
     #[test]
     fn zip_extraction_and_executable_validation() {

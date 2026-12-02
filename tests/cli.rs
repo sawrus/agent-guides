@@ -801,6 +801,69 @@ fn upgrade_dry_run() {
 }
 
 #[test]
+fn upgrade_version_rejects_invalid_value_without_network() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    for bad in ["latest", "16.5", "v16.5.x", "16.5.0-rc1"] {
+        agentic(home.path())
+            .args(["upgrade", "--version", bad])
+            .current_dir(work.path())
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("Invalid --version"));
+    }
+    agentic(home.path())
+        .args(["upgrade", "--version"])
+        .current_dir(work.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--version requires"));
+    agentic(home.path())
+        .args(["upgrade", "--version", "v0.6.9"])
+        .current_dir(work.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("v0.7.0"));
+}
+
+#[test]
+fn upgrade_version_dry_run_shows_pinned_tag_url() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    for value in ["v16.5.0", "16.5.0"] {
+        agentic(home.path())
+            .args(["upgrade", "--dry-run", "--version", value])
+            .current_dir(work.path())
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(
+                "releases/download/v16.5.0/agentic-",
+            ))
+            .stdout(predicate::str::contains(
+                "releases/download/v16.5.0/SHA256SUMS",
+            ));
+    }
+    agentic(home.path())
+        .args(["upgrade", "--dry-run", "--version=v16.5.0"])
+        .current_dir(work.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "releases/download/v16.5.0/SHA256SUMS",
+        ));
+}
+
+#[test]
+fn global_version_flag_is_unaffected_by_upgrade_version() {
+    let home = tempfile::tempdir().unwrap();
+    agentic(home.path())
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("v"));
+}
+
+#[test]
 fn kilocode_and_cursor_layout() {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();

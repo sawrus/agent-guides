@@ -126,6 +126,7 @@ agentic upgrade --project-dir /path/to/project
 agentic upgrade --force --dry-run
 agentic upgrade --force
 agentic upgrade --no-doctor
+agentic upgrade --version v16.5.0
 ```
 
 `upgrade` downloads the newest release binary from GitHub Releases and
@@ -143,6 +144,16 @@ SHA-256 of the archive with the line for the asset. The check fails closed: when
 line for the asset, or has a different hash, `upgrade` stops with an error and does not replace the binary. A
 release without an asset for this platform is still skipped with a warning. The npm launcher (`bin/agentic.js`)
 and the bootstrap script (`install`) check the archive against `SHA256SUMS` in the same way before extraction.
+`upgrade --version vX.Y.Z` (or `X.Y.Z`, or `--version=vX.Y.Z`) installs that exact release instead of the
+latest one. Use it to roll back to an older release. It skips the latest-release lookup and downloads the asset and
+`SHA256SUMS` from `releases/download/<tag>/`, checks them as above, and then synchronizes the project with that
+binary. The value must be digits in the form `X.Y.Z`; `agentic` rejects anything else before any network request.
+It also rejects releases before `v0.7.0`: they are the old Bash tool without `SHA256SUMS`. When the tag equals the
+installed version, `upgrade` prints `Already at vX.Y.Z`, keeps the binary, and still synchronizes the project.
+When the tag is older, it prints that this is a downgrade. A missing release or asset is an error (an explicit
+request never does nothing); the latest-release path still skips a missing asset with a warning. `--dry-run` prints
+the download links. `--version` cannot be combined with `AGENTIC_SKIP_BINARY_UPGRADE=1`. Plain `agentic --version`
+still prints the installed version.
 `AGENTIC_SKIP_BINARY_UPGRADE=1` skips the GitHub release query and the binary replacement: `upgrade` only
 refreshes the project (offline machines, CI, a pinned binary). `--no-doctor` (or `AGENTIC_DOCTOR=0`) skips the
 doctor smoke checks after the synchronization, also in the new binary after a binary upgrade.

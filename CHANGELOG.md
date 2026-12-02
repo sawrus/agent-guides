@@ -1,5 +1,13 @@
 # Changelog
 
+## v17.0.0
+
+- `agentic upgrade --version vX.Y.Z` (also `X.Y.Z` and `--version=vX.Y.Z`) installs that exact release, also an
+  older one, so you can roll back. The release archive is still checked against `SHA256SUMS`, and the project is
+  then synchronized with that binary. The command rejects a value that is not `X.Y.Z` and any release before
+  `v0.7.0` (the old Bash tool) before it uses the network. A missing release or asset is an error, not a skipped
+  upgrade. See `docs/agentic-reference.md` (Upgrade behavior).
+
 ## v16.6.1
 
 - After each release, CI now checks what users get. The new `verify-release.yml` downloads every asset from the

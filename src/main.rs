@@ -69,7 +69,7 @@ Usage:
   {name} list [agentos|areas|specs --area <name>]
   {name} install --project-dir <dir> [--agent-os <comma_list>] --areas <comma_list> --specializations <comma_list> [--theme auto|dark|light]
   {name} tui [--theme auto|dark|light]
-  {name} upgrade [--project-dir <path>] [--force] [--dry-run] [--no-doctor]
+  {name} upgrade [--project-dir <path>] [--version <vX.Y.Z>] [--force] [--dry-run] [--no-doctor]
   {name} profile list|show <id>|use <id> [--project DIR]|create <id> --from lean|team [--host claude|codex|opencode]
   {name} skills add <git-url[#ref][:skills_root]|dir> [--id <id>] [--select a,b] [--exclude x] | list | remove <id> | update [<id>]
   {name} self-install [--bin-dir <dir>] [--force] [--dry-run]
@@ -106,6 +106,7 @@ Options:
   --agents-md           Root AGENTS.md: generate (default) | keep (the project owns it; generated guidance goes
                         to .agent/AGENTS.md, AGENTS.override.md for Codex, an OpenCode plugin)
   --bin-dir             Installation directory for self-install (default: ~/.local/bin)
+  --version <vX.Y.Z>    upgrade only: install this exact release, also an older one (rollback); 0.7.0 or newer
   --force               Reset Agentic project artifacts for upgrade; overwrite binary for self-install
   --dry-run             Show actions without writing files
   -h, --help            Show this help
@@ -116,6 +117,7 @@ Examples:
   {name} install --project-dir /tmp/demo --agent-os opencode,codex --areas software --specializations software.backend,software.frontend
   {name} tui --theme dark
   {name} upgrade
+  {name} upgrade --version v16.5.0
   {name} self-install --force
 "#,
         title = APP_TITLE,
@@ -511,6 +513,18 @@ fn cmd_upgrade(app: &mut App, rest: &[String]) -> Result<()> {
                     .clone();
                 i += 2;
             }
+            "--version" => {
+                let value = rest
+                    .get(i + 1)
+                    .filter(|s| !s.starts_with('-'))
+                    .ok_or("--version requires a release tag, for example v16.5.0")?;
+                app.upgrade_version = Some(upgrade::parse_release_tag(value)?);
+                i += 2;
+            }
+            s if s.starts_with("--version=") => {
+                app.upgrade_version = Some(upgrade::parse_release_tag(&s["--version=".len()..])?);
+                i += 1;
+            }
             "--force" => {
                 app.upgrade_force = true;
                 i += 1;
@@ -534,7 +548,15 @@ fn cmd_upgrade(app: &mut App, rest: &[String]) -> Result<()> {
         return upgrade::sync_current_project_after_upgrade(app);
     }
     // AGENTIC_SKIP_BINARY_UPGRADE=1: refresh the project only (offline, CI, pinned binary); no GitHub query
-    if std::env::var("AGENTIC_SKIP_BINARY_UPGRADE").as_deref() != Ok("1") {
+    if std::env::var("AGENTIC_SKIP_BINARY_UPGRADE").as_deref() == Ok("1") {
+        if app.upgrade_version.is_some() {
+            return Err(
+                "--version installs a release binary; AGENTIC_SKIP_BINARY_UPGRADE=1 forbids it. \
+                 Unset the variable or drop --version."
+                    .into(),
+            );
+        }
+    } else {
         if let Some(executable) = upgrade::upgrade_binary(app)? {
             return upgrade::sync_with_new_binary(app, &executable);
         }
@@ -639,6 +661,9 @@ mod tests {
         assert!(run(v(&["install", "--theme"])).is_err());
         assert!(run(v(&["tui", "--junk"])).is_err());
         assert!(run(v(&["upgrade", "--junk"])).is_err());
+        assert!(run(v(&["upgrade", "--version"])).is_err());
+        assert!(run(v(&["upgrade", "--version", "latest"])).is_err());
+        assert!(run(v(&["upgrade", "--version=0.6.9"])).is_err());
         assert!(run(v(&["self-install", "--junk"])).is_err());
         assert!(run(v(&["skills"])).is_err());
         assert!(run(v(&["skills", "bogus"])).is_err());
