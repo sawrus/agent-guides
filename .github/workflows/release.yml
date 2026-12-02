@@ -173,7 +173,8 @@ jobs:
   # Build, release, or npm dispatch failed: open an issue, so the failure does not go unnoticed.
   report-release:
     needs: [build, release, npm]
-    if: ${{ failure() }}
+    if: ${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -190,12 +191,12 @@ jobs:
         run: |
           title="Release $TAG failed"
           failed=$(gh run view "$RUN_ID" -R "$REPO" --json jobs \
-            --jq '.jobs[] | select(.conclusion == "failure") | "- " + .name')
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | "- " + .name + " (" + .conclusion + ")"')
           n=$(gh issue list -R "$REPO" --state open --search "\"$title\" in:title" --json title \
             --jq "[.[] | select(.title == \"$title\")] | length")
           if [ "$n" != 0 ]; then
             echo "An open issue '$title' exists; not creating another."
             exit 0
           fi
-          body=$(printf 'The release run for %s failed.\n\nRun: %s\n\nFailed jobs:\n%s\n' "$TAG" "$RUN_URL" "$failed")
+          body=$(printf 'The release run for %s failed.\n\nRun: %s\n\nFailed or cancelled jobs:\n%s\n' "$TAG" "$RUN_URL" "$failed")
           gh issue create -R "$REPO" --title "$title" --body "$body"

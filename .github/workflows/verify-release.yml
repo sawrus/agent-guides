@@ -27,6 +27,7 @@ env:
 jobs:
   verify:
     name: verify ${{ matrix.name }}
+    timeout-minutes: 15
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -174,6 +175,7 @@ jobs:
   # npm processes a publish for some minutes. publish-npm.yml is a separate run, so poll the registry.
   npm-latest:
     name: npm latest is the tag
+    timeout-minutes: 25
     runs-on: ubuntu-latest
     steps:
       - name: Wait for the npm latest tag
@@ -192,6 +194,7 @@ jobs:
   # The real npm launcher path: it downloads the release archive and checks it against SHA256SUMS.
   npm-launcher:
     name: npm launcher ${{ matrix.os }}
+    timeout-minutes: 10
     needs: npm-latest
     runs-on: ${{ matrix.os }}
     strategy:
@@ -214,7 +217,8 @@ jobs:
   report:
     name: open an issue on failure
     needs: [verify, npm-latest, npm-launcher]
-    if: failure()
+    if: ${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -230,13 +234,13 @@ jobs:
         run: |
           title="Release $TAG verification failed"
           failed=$(gh run view "$RUN_ID" -R "$REPO" --json jobs \
-            --jq '.jobs[] | select(.conclusion == "failure") | "- " + .name')
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | "- " + .name + " (" + .conclusion + ")"')
           n=$(gh issue list -R "$REPO" --state open --search "\"$title\" in:title" --json title \
             --jq "[.[] | select(.title == \"$title\")] | length")
           if [ "$n" != 0 ]; then
             echo "An open issue '$title' exists; not creating another."
             exit 0
           fi
-          body=$(printf 'Verification of release %s failed.\n\nRun: %s\n\nFailed jobs:\n%s\n\nRe-run for this tag: `gh workflow run verify-release.yml -f tag=%s`\n' \
+          body=$(printf 'Verification of release %s failed.\n\nRun: %s\n\nFailed or cancelled jobs:\n%s\n\nRe-run for this tag: `gh workflow run verify-release.yml -f tag=%s`\n' \
             "$TAG" "$RUN_URL" "$failed" "$TAG")
           gh issue create -R "$REPO" --title "$title" --body "$body"
