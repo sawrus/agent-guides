@@ -114,8 +114,9 @@ pub fn latest_release(timeout: Option<std::time::Duration>) -> Result<LatestRele
     }
 }
 
-/// The oldest release that has a Rust binary and `SHA256SUMS`; older releases are the Bash tool.
-const MIN_PINNED_VERSION: (u64, u64, u64) = (0, 7, 0);
+/// The oldest release with the hidden `__sync-project` command (v1.2.0). `upgrade --version` syncs the project
+/// by running the installed release, so an older one would be installed and then fail the sync.
+const MIN_PINNED_VERSION: (u64, u64, u64) = (1, 2, 0);
 
 fn parse_semver(text: &str) -> Option<(u64, u64, u64)> {
     let mut parts = text.split('.');
@@ -131,7 +132,7 @@ fn parse_semver(text: &str) -> Option<(u64, u64, u64)> {
 }
 
 /// Validate the value of `upgrade --version` (`X.Y.Z` or `vX.Y.Z`, digits only) and return the tag `vX.Y.Z`.
-/// Rejects releases before 0.7.0: they are the old Bash tool without `SHA256SUMS`.
+/// Rejects releases before 1.2.0: they cannot synchronize the project after the install.
 pub fn parse_release_tag(value: &str) -> Result<String, String> {
     let digits = value.strip_prefix('v').unwrap_or(value);
     let version = parse_semver(digits).ok_or_else(|| {
@@ -139,8 +140,9 @@ pub fn parse_release_tag(value: &str) -> Result<String, String> {
     })?;
     if version < MIN_PINNED_VERSION {
         return Err(format!(
-            "Release v{digits} is too old for --version: releases before v0.7.0 are the old Bash tool \
-             without SHA256SUMS. Use v0.7.0 or newer."
+            "Release v{digits} is too old for --version: releases before v1.2.0 cannot synchronize the \
+             project after the install (no `__sync-project` command). Releases v0.7.0 and newer have \
+             SHA256SUMS, but only v1.2.0 and newer are supported for --version."
         ));
     }
     Ok(format!("v{digits}"))
@@ -502,8 +504,8 @@ mod tests {
     fn release_tag_parsing() {
         assert_eq!(parse_release_tag("16.5.0").unwrap(), "v16.5.0");
         assert_eq!(parse_release_tag("v16.5.0").unwrap(), "v16.5.0");
-        assert_eq!(parse_release_tag("v0.7.0").unwrap(), "v0.7.0");
-        assert_eq!(parse_release_tag("0.10.3").unwrap(), "v0.10.3");
+        assert_eq!(parse_release_tag("v1.2.0").unwrap(), "v1.2.0");
+        assert_eq!(parse_release_tag("1.10.3").unwrap(), "v1.10.3");
         for bad in [
             "",
             "v",
@@ -522,9 +524,10 @@ mod tests {
         ] {
             assert!(parse_release_tag(bad).is_err(), "{bad}");
         }
-        let old = parse_release_tag("v0.6.9").unwrap_err();
-        assert!(old.contains("v0.7.0"), "{old}");
+        let old = parse_release_tag("v1.1.9").unwrap_err();
+        assert!(old.contains("v1.2.0"), "{old}");
         assert!(parse_release_tag("0.6.99").is_err());
+        assert!(parse_release_tag("0.7.0").is_err());
     }
 
     #[test]

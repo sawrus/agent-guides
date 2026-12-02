@@ -148,7 +148,8 @@ and the bootstrap script (`install`) check the archive against `SHA256SUMS` in t
 latest one. Use it to roll back to an older release. It skips the latest-release lookup and downloads the asset and
 `SHA256SUMS` from `releases/download/<tag>/`, checks them as above, and then synchronizes the project with that
 binary. The value must be digits in the form `X.Y.Z`; `agentic` rejects anything else before any network request.
-It also rejects releases before `v0.7.0`: they are the old Bash tool without `SHA256SUMS`. When the tag equals the
+It also rejects releases before `v1.2.0`: they have no `__sync-project` command, so they cannot synchronize the
+project after the install. (`v0.7.0` and newer have `SHA256SUMS`, but `--version` does not support them.) When the tag equals the
 installed version, `upgrade` prints `Already at vX.Y.Z`, keeps the binary, and still synchronizes the project.
 When the tag is older, it prints that this is a downgrade. A missing release or asset is an error (an explicit
 request never does nothing); the latest-release path still skips a missing asset with a warning. `--dry-run` prints

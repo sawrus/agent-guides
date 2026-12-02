@@ -106,7 +106,7 @@ Options:
   --agents-md           Root AGENTS.md: generate (default) | keep (the project owns it; generated guidance goes
                         to .agent/AGENTS.md, AGENTS.override.md for Codex, an OpenCode plugin)
   --bin-dir             Installation directory for self-install (default: ~/.local/bin)
-  --version <vX.Y.Z>    upgrade only: install this exact release, also an older one (rollback); 0.7.0 or newer
+  --version <vX.Y.Z>    upgrade only: install this exact release, also an older one (rollback); 1.2.0 or newer
   --force               Reset Agentic project artifacts for upgrade; overwrite binary for self-install
   --dry-run             Show actions without writing files
   -h, --help            Show this help

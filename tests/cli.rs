@@ -819,11 +819,11 @@ fn upgrade_version_rejects_invalid_value_without_network() {
         .failure()
         .stderr(predicate::str::contains("--version requires"));
     agentic(home.path())
-        .args(["upgrade", "--version", "v0.6.9"])
+        .args(["upgrade", "--version", "v1.1.9"])
         .current_dir(work.path())
         .assert()
         .failure()
-        .stderr(predicate::str::contains("v0.7.0"));
+        .stderr(predicate::str::contains("v1.2.0"));
 }
 
 #[test]
