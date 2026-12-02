@@ -1,0 +1,242 @@
+name: Verify release
+
+# Checks what users get from a published release: the public download URLs, SHA256SUMS, the binaries on each
+# platform, and the npm `latest` tag. release.yml calls this after the release and the npm job. To check a tag
+# again without a rebuild: gh workflow run verify-release.yml -f tag=vX.Y.Z
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag (vX.Y.Z)
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (vX.Y.Z)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag }}
+  BASE_URL: https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag }}
+
+jobs:
+  verify:
+    name: verify ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            asset: agentic-x86_64-unknown-linux-musl.tar.gz
+            mode: native
+          - name: linux-x86_64-no-avx
+            os: ubuntu-latest
+            asset: agentic-x86_64-unknown-linux-musl.tar.gz
+            mode: qemu-nehalem
+          - name: linux-aarch64
+            os: ubuntu-latest
+            asset: agentic-aarch64-unknown-linux-musl.tar.gz
+            mode: qemu-aarch64
+          - name: macos-arm64
+            os: macos-latest
+            asset: agentic-aarch64-apple-darwin.tar.gz
+            mode: native
+          - name: macos-x86_64
+            os: macos-latest
+            asset: agentic-x86_64-apple-darwin.tar.gz
+            mode: rosetta
+          - name: windows-x86_64
+            os: windows-latest
+            asset: agentic-x86_64-pc-windows-msvc.zip
+            mode: native
+    steps:
+      - name: Check the tag
+        shell: bash
+        run: |
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::Bad tag '$TAG' (want vX.Y.Z)"; exit 1 ;;
+          esac
+
+      # Public direct URLs, as users get them. Retry: the CDN can lag behind the release for a short time.
+      - name: Download assets
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/dl"
+          cd "$RUNNER_TEMP/dl"
+          for file in SHA256SUMS "${{ matrix.asset }}"; do
+            ok=0
+            for i in $(seq 1 10); do
+              if curl --fail --silent --show-error --location "$BASE_URL/$file" --output "$file"; then ok=1; break; fi
+              echo "Attempt $i for $file failed; retry in 15 s"
+              sleep 15
+            done
+            [ "$ok" = 1 ] || { echo "::error::Cannot download $BASE_URL/$file"; exit 1; }
+          done
+
+      - name: Verify SHA256SUMS
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/dl"
+          asset="${{ matrix.asset }}"
+          # The Windows line can be uppercase and end with CRLF.
+          want=$(tr -d '\r' < SHA256SUMS | awk -v f="$asset" '$2 == f { print tolower($1) }')
+          [ -n "$want" ] || { echo "::error::$asset is not in SHA256SUMS"; exit 1; }
+          if command -v sha256sum >/dev/null 2>&1; then
+            got=$(sha256sum "$asset" | awk '{ print tolower($1) }')
+          else
+            got=$(shasum -a 256 "$asset" | awk '{ print tolower($1) }')
+          fi
+          echo "want=$want"
+          echo "got =$got"
+          [ "$want" = "$got" ] || { echo "::error::Checksum mismatch for $asset"; exit 1; }
+
+      - name: Extract
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/dl/${{ matrix.asset }}" -C "$RUNNER_TEMP/bin"
+          chmod +x "$RUNNER_TEMP/bin/agentic"
+
+      - name: Extract (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Expand-Archive -Path "$env:RUNNER_TEMP/dl/${{ matrix.asset }}" -DestinationPath "$env:RUNNER_TEMP/bin" -Force
+
+      - name: Install qemu
+        if: startsWith(matrix.mode, 'qemu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+
+      - name: Run the binary (native, linux and macOS arm64)
+        if: matrix.mode == 'native' && runner.os != 'Windows'
+        shell: bash
+        run: |
+          out=$("$RUNNER_TEMP/bin/agentic" --version)
+          echo "version output: $out"
+          [ "$out" = "$TAG" ] || { echo "::error::--version is '$out', want '$TAG'"; exit 1; }
+          if [ "$RUNNER_OS" = Linux ]; then
+            work=$(mktemp -d)
+            cp "$RUNNER_TEMP/bin/agentic" "$work/agentic"
+            cd "$work"
+            AGENTIC_DOCTOR=0 ./agentic upgrade
+          fi
+
+      # QEMU's Nehalem model has no AVX. The first HTTPS request (upgrade) runs ring's CPU detection.
+      - name: Run the binary (x86_64 without AVX)
+        if: matrix.mode == 'qemu-nehalem'
+        run: |
+          out=$(qemu-x86_64 -cpu Nehalem "$RUNNER_TEMP/bin/agentic" --version)
+          echo "version output: $out"
+          [ "$out" = "$TAG" ] || { echo "::error::--version is '$out', want '$TAG'"; exit 1; }
+          work=$(mktemp -d)
+          cp "$RUNNER_TEMP/bin/agentic" "$work/agentic"
+          cd "$work"
+          AGENTIC_DOCTOR=0 qemu-x86_64 -cpu Nehalem ./agentic upgrade
+
+      - name: Run the binary (aarch64 under qemu)
+        if: matrix.mode == 'qemu-aarch64'
+        run: |
+          out=$(qemu-aarch64 "$RUNNER_TEMP/bin/agentic" --version)
+          echo "version output: $out"
+          [ "$out" = "$TAG" ] || { echo "::error::--version is '$out', want '$TAG'"; exit 1; }
+
+      - name: Run the binary (macOS x86_64 under Rosetta)
+        if: matrix.mode == 'rosetta'
+        run: |
+          file "$RUNNER_TEMP/bin/agentic"
+          file "$RUNNER_TEMP/bin/agentic" | grep -q 'x86_64' || { echo "::error::Not an x86_64 binary"; exit 1; }
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "::notice::Rosetta is not available on this runner; only the file type and checksum were checked."
+            exit 0
+          fi
+          out=$(arch -x86_64 "$RUNNER_TEMP/bin/agentic" --version)
+          echo "version output: $out"
+          [ "$out" = "$TAG" ] || { echo "::error::--version is '$out', want '$TAG'"; exit 1; }
+
+      - name: Run the binary (windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          out=$("$RUNNER_TEMP/bin/agentic.exe" --version | tr -d '\r')
+          echo "version output: $out"
+          [ "$out" = "$TAG" ] || { echo "::error::--version is '$out', want '$TAG'"; exit 1; }
+
+  # npm processes a publish for some minutes. publish-npm.yml is a separate run, so poll the registry.
+  npm-latest:
+    name: npm latest is the tag
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for the npm latest tag
+        run: |
+          want="${TAG#v}"
+          url=https://registry.npmjs.org/-/package/@jetrabbits/agentic/dist-tags
+          for i in $(seq 1 40); do
+            got=$(curl --silent --fail "$url" | jq -r '.latest // empty' || true)
+            echo "attempt $i: npm latest=${got:-?} want=$want"
+            [ "$got" = "$want" ] && exit 0
+            sleep 30
+          done
+          echo "::error::npm latest of @jetrabbits/agentic is '${got:-?}', want '$want' after 20 min"
+          exit 1
+
+  # The real npm launcher path: it downloads the release archive and checks it against SHA256SUMS.
+  npm-launcher:
+    name: npm launcher ${{ matrix.os }}
+    needs: npm-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run the npm launcher
+        shell: bash
+        run: |
+          work=$(mktemp -d)
+          cd "$work"
+          out=$(npx --yes "@jetrabbits/agentic@${TAG#v}" --version | tr -d '\r')
+          echo "version output: $out"
+          [ "$out" = "$TAG" ] || { echo "::error::npx --version is '$out', want '$TAG'"; exit 1; }
+
+  report:
+    name: open an issue on failure
+    needs: [verify, npm-latest, npm-launcher]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - name: Open an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          title="Release $TAG verification failed"
+          failed=$(gh run view "$RUN_ID" -R "$REPO" --json jobs \
+            --jq '.jobs[] | select(.conclusion == "failure") | "- " + .name')
+          n=$(gh issue list -R "$REPO" --state open --search "\"$title\" in:title" --json title \
+            --jq "[.[] | select(.title == \"$title\")] | length")
+          if [ "$n" != 0 ]; then
+            echo "An open issue '$title' exists; not creating another."
+            exit 0
+          fi
+          body=$(printf 'Verification of release %s failed.\n\nRun: %s\n\nFailed jobs:\n%s\n\nRe-run for this tag: `gh workflow run verify-release.yml -f tag=%s`\n' \
+            "$TAG" "$RUN_URL" "$failed" "$TAG")
+          gh issue create -R "$REPO" --title "$title" --body "$body"
