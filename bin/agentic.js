@@ -14,7 +14,9 @@ const os = require("node:os");
 const path = require("node:path");
 
 const REPO = "sawrus/agent-guides";
-const VERSION = require("../package.json").version;
+// AGENTIC_NPM_VERSION is test-only: it replaces the package version (download URL and cache dir), so CI can run
+// this launcher against an already published release. Normal use never sets it.
+const VERSION = (process.env.AGENTIC_NPM_VERSION || "").replace(/^v/, "") || require("../package.json").version;
 
 function fail(message) {
   console.error(`[agentic][error] ${message}`);
@@ -91,6 +93,33 @@ function verifyArchive(archive, sumsFile, asset) {
   }
 }
 
+// Extract `archive` into `dir`. On Windows the first `tar` on PATH can be GNU tar (Git Bash, MSYS, Cygwin): it
+// reads `C:` as a remote host and cannot read zip. So use bsdtar from System32 (Windows 10+), or PowerShell.
+function extractArchive(archive, dir) {
+  if (process.platform !== "win32") {
+    // bsdtar/GNU tar handle .tar.gz on linux and macOS.
+    execFileSync("tar", ["-xf", archive, "-C", dir], { stdio: "inherit" });
+    return;
+  }
+  const root = process.env.SystemRoot || process.env.windir || "C:\\Windows";
+  const systemTar = path.join(root, "System32", "tar.exe");
+  if (fs.existsSync(systemTar)) {
+    execFileSync(systemTar, ["-xf", archive, "-C", dir], { stdio: "inherit" });
+    return;
+  }
+  // Paths go through environment variables, so no quoting is needed in the command.
+  execFileSync(
+    "powershell",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "Expand-Archive -LiteralPath $env:AGENTIC_ZIP -DestinationPath $env:AGENTIC_DEST -Force",
+    ],
+    { stdio: "inherit", env: { ...process.env, AGENTIC_ZIP: archive, AGENTIC_DEST: dir } },
+  );
+}
+
 async function ensureBinary() {
   const binary = binaryPath();
   if (process.env.AGENTIC_NPM_BINARY) return process.env.AGENTIC_NPM_BINARY;
@@ -117,9 +146,8 @@ async function ensureBinary() {
   }
   fs.rmSync(sumsFile, { force: true });
 
-  // tar handles both .tar.gz and .zip (bsdtar) on linux/macos/windows 10+.
   try {
-    execFileSync("tar", ["-xf", archive, "-C", dir], { stdio: "inherit" });
+    extractArchive(archive, dir);
   } catch (err) {
     fail(`Failed to extract ${archive}: ${err.message}`);
   }

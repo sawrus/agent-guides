@@ -63,6 +63,34 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo test --test e2e_blackbox
 
+  npm-launcher:
+    # Runs the CURRENT bin/agentic.js against the latest published release, so the launcher's download and
+    # extract path (Windows tar.exe, Git Bash) is tested on every PR, not only after a release.
+    name: npm launcher ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Launch the latest release
+        shell: bash
+        run: |
+          tag=$(curl -sI https://github.com/${{ github.repository }}/releases/latest | tr -d '\r' | awk 'tolower($1) == "location:" { n = split($2, a, "/"); print a[n] }')
+          case "$tag" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::Cannot find the latest release tag (got '$tag')"; exit 1 ;;
+          esac
+          cache="$RUNNER_TEMP/agentic-npm-cache"
+          out=$(XDG_CACHE_HOME="$cache" AGENTIC_NPM_VERSION="$tag" node bin/agentic.js --version | tr -d '\r')
+          echo "version output: $out"
+          [ "$out" = "$tag" ] || { echo "::error::--version is '$out', want '$tag'"; exit 1; }
+
   coverage:
     runs-on: ubuntu-latest
     steps:

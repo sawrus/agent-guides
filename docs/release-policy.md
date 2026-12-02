@@ -1,6 +1,8 @@
 ---
 covers:
   - .github/workflows/release.yml
+  - .github/workflows/ci.yml
+  - bin/agentic.js
   - .github/workflows/verify-release.yml
   - Cargo.toml
   - package.json
@@ -64,13 +66,27 @@ It checks what users get:
   must print the tag. This tests the real npm launcher, which downloads the archive and checks it against
   `SHA256SUMS`.
 
+Every job has `timeout-minutes` (verify 15, npm latest 25, npm launcher 10, report 5), so a hung runner ends as a
+failure and not as a silent 6-hour wait.
+
 `verify` runs whenever the release exists, even if the npm job failed; the npm check then reports that failure.
 When a build, release, or npm job fails, the `report-release` job in `release.yml` opens the issue
-`Release <tag> failed` with the run URL and the failed jobs (no second issue while one is open).
+`Release <tag> failed` with the run URL and the failed or cancelled jobs (no second issue while one is open). Both report jobs run when any needed job failed
+or was cancelled (`always()` with a check of `needs.*.result`), and they do nothing when all jobs succeeded.
 
-When any check fails, the `report` job opens the issue `Release <tag> verification failed` with the run URL and
-the failed jobs. It does not open a second issue while one with the same title is open. Close the issue after the
+When any check fails or is cancelled, the `report` job opens the issue `Release <tag> verification failed` with
+the run URL and the failed or cancelled jobs. It does not open a second issue while one with the same title is open. Close the issue after the
 fix.
+
+### Launcher check on every PR
+
+The `npm-launcher` job in `ci.yml` (Linux and Windows) runs the current `bin/agentic.js` against the latest
+published release, so a launcher bug (for example archive extraction on Windows) shows up in the PR and not after
+a release. It reads the latest tag from the `releases/latest` redirect, sets the test-only variable
+`AGENTIC_NPM_VERSION=<tag>` (it replaces the package version for the download URL and the cache directory), uses a
+fresh `XDG_CACHE_HOME`, and requires `--version` to print the tag. On Windows the launcher extracts the zip with
+`%SystemRoot%\System32\tar.exe` (bsdtar), because the first `tar` in Git Bash is GNU tar; it falls back to
+PowerShell `Expand-Archive`.
 
 To verify an existing tag again, without a rebuild:
 `gh workflow run verify-release.yml --ref main -f tag=vX.Y.Z`. (`workflow_dispatch` works only for a workflow

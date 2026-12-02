@@ -1,5 +1,19 @@
 # Changelog
 
+## v17.1.0
+
+- The npm package now installs on Windows from Git Bash, MSYS, and Cygwin. The launcher extracted the release zip
+  with the first `tar` on `PATH`. In those shells that is GNU tar, which reads `C:` as a remote host and cannot read
+  zip, so the first run failed with `tar: Cannot connect to C: resolve failed`. On Windows the launcher now uses
+  `%SystemRoot%\System32\tar.exe` (bsdtar), or PowerShell `Expand-Archive` when that file is missing. Linux and
+  macOS are unchanged. The test-only variable `AGENTIC_NPM_VERSION` makes the launcher download another release;
+  normal use never sets it.
+- CI runs the launcher on Linux and Windows in every PR (`npm-launcher` job in `ci.yml`) against the latest
+  published release.
+- Release verification jobs have timeouts, so a hung runner ends as a failure. The `report` and `report-release`
+  jobs now also run when a job was cancelled, and the issue lists failed and cancelled jobs. Before, a cancelled
+  job left the release run without an issue. See `docs/release-policy.md`.
+
 ## v17.0.0
 
 - `agentic upgrade --version vX.Y.Z` (also `X.Y.Z` and `--version=vX.Y.Z`) installs that exact release, also an
