@@ -1,5 +1,12 @@
 # Changelog
 
+## v16.5.1
+
+- The npm package is published with npm trusted publishing (OIDC) instead of the `NPM_TOKEN` secret. The token
+  had expired, so npm stayed at 15.0.0 while GitHub had v16.0.0 to v16.5.0. `release.yml` now starts
+  `publish-npm.yml` as a separate run, and the workflow uses Node 24 with npm 11.5.1 or later. See
+  `docs/release-policy.md` (npm publishing).
+
 ## v16.5.0
 
 - The Linux x86_64 release binary (`agentic-x86_64-unknown-linux-musl`) no longer dies with `Illegal instruction`

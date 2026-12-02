@@ -3,15 +3,15 @@ name: publish-npm
 on:
   release:
     types: [published]
+  # release.yml starts this with `gh workflow run` after it creates the release: a release created with
+  # GITHUB_TOKEN does not start other workflows, but a workflow_dispatch does. It is a top-level run (not a
+  # reusable workflow call), so npm trusted publishing always sees this file name: publish-npm.yml.
   workflow_dispatch:
-  # release.yml calls this after it creates the release: a release created with GITHUB_TOKEN does not start
-  # other workflows, so the `release` trigger alone never ran for tagged releases.
-  workflow_call:
     inputs:
       tag:
-        description: Release tag to publish (vX.Y.Z)
+        description: Release tag to publish (vX.Y.Z); empty = the ref the run starts from
         type: string
-        required: true
+        required: false
 
 permissions:
   contents: read
@@ -29,8 +29,12 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           registry-url: https://registry.npmjs.org
+
+      # Trusted publishing (OIDC) needs npm 11.5.1 or later.
+      - name: Update npm
+        run: npm install -g npm@^11.5.1
 
       - name: Verify version sync (Cargo.toml == package.json == release tag)
         run: |
@@ -52,7 +56,9 @@ jobs:
         run: node -e "process.env.AGENTIC_NPM_BINARY='/bin/true'; require('./bin/agentic.js')" --version
 
       - name: Publish to npm
-        # Skip a version that is already on npm, so a manual release after the automatic one does not fail.
+        # Trusted publishing: npm exchanges the GitHub OIDC token (id-token: write) for a one-time publish
+        # credential. The package's trusted publisher on npmjs.com is sawrus/agent-guides, publish-npm.yml.
+        # No NPM_TOKEN. Skip a version that is already on npm, so a repeated run does not fail.
         run: |
           name=$(node -p "require('./package.json').name")
           version=$(node -p "require('./package.json').version")
@@ -61,5 +67,3 @@ jobs:
             exit 0
           fi
           npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

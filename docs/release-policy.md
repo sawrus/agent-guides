@@ -37,5 +37,11 @@ If one PR mixes kinds, the largest kind wins: a feature with fixes is MAJOR.
 2. Run `make test` and `make lint`. All must pass.
 3. Open the PR. CI must pass on Linux, macOS, and Windows.
 4. After the merge, tag the merge commit `vX.Y.Z` and push the tag. `release.yml` builds the binaries, creates
-   the GitHub release and calls `publish-npm.yml`, which publishes the npm package (it skips a version that is
+   the GitHub release and starts `publish-npm.yml`, which publishes the npm package (it skips a version that is
    already on npm). Replace the generated release notes with the CHANGELOG section.
+
+## npm publishing
+
+`publish-npm.yml` publishes with npm trusted publishing (OIDC); there is no npm token to renew. The trusted
+publisher of `@jetrabbits/agentic` on npmjs.com is GitHub Actions, `sawrus/agent-guides`, workflow
+`publish-npm.yml`. To publish a tag again: `gh workflow run publish-npm.yml --ref vX.Y.Z -f tag=vX.Y.Z`.
