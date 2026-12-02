@@ -189,9 +189,31 @@ jobs:
           echo "::error::npm latest of @jetrabbits/agentic is '${got:-?}', want '$want' after 20 min"
           exit 1
 
+  # The real npm launcher path: it downloads the release archive and checks it against SHA256SUMS.
+  npm-launcher:
+    name: npm launcher ${{ matrix.os }}
+    needs: npm-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run the npm launcher
+        shell: bash
+        run: |
+          work=$(mktemp -d)
+          cd "$work"
+          out=$(npx --yes "@jetrabbits/agentic@${TAG#v}" --version | tr -d '\r')
+          echo "version output: $out"
+          [ "$out" = "$TAG" ] || { echo "::error::npx --version is '$out', want '$TAG'"; exit 1; }
+
   report:
     name: open an issue on failure
-    needs: [verify, npm-latest]
+    needs: [verify, npm-latest, npm-launcher]
     if: failure()
     runs-on: ubuntu-latest
     permissions:

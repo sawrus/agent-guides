@@ -60,7 +60,9 @@ It checks what users get:
   Nehalem` with `agentic upgrade`), Linux aarch64 (QEMU), macOS arm64, macOS x86_64 (Rosetta; a file check when
   Rosetta is missing), and Windows.
 - A job polls the npm registry (every 30 s, up to 20 min) until the `latest` tag of `@jetrabbits/agentic` equals
-  the tag version.
+  the tag version. Then `npx --yes @jetrabbits/agentic@<version> --version` runs on Linux, macOS, and Windows and
+  must print the tag. This tests the real npm launcher, which downloads the archive and checks it against
+  `SHA256SUMS`.
 
 `verify` runs whenever the release exists, even if the npm job failed; the npm check then reports that failure.
 When a build, release, or npm job fails, the `report-release` job in `release.yml` opens the issue

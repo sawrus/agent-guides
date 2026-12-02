@@ -6,7 +6,8 @@
   public release URL (with retries for CDN lag), compares it with `SHA256SUMS`, and runs the binary: Linux x86_64
   natively and under `qemu-x86_64 -cpu Nehalem` (no AVX, with `agentic upgrade`), Linux aarch64 under QEMU, macOS
   arm64, macOS x86_64 under Rosetta (a file check when Rosetta is missing), and Windows. `--version` must equal
-  the tag. A second job waits up to 20 minutes until npm `latest` of `@jetrabbits/agentic` equals the tag. On
+  the tag. A second job waits up to 20 minutes until npm `latest` of `@jetrabbits/agentic` equals the tag. Then `npx @jetrabbits/agentic@<version> --version` runs on Linux, macOS, and Windows, so
+  the real npm launcher is tested. On
   failure, a `report` job opens the GitHub issue `Release <tag> verification failed`. `release.yml` calls it after
   the `release` and `npm` jobs, even when the npm job failed. When a build, release, or npm job fails, a
   `report-release` job opens the issue `Release <tag> failed`. To check a tag again: `gh workflow run verify-release.yml -f tag=vX.Y.Z`. See
