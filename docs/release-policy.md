@@ -62,6 +62,10 @@ It checks what users get:
 - A job polls the npm registry (every 30 s, up to 20 min) until the `latest` tag of `@jetrabbits/agentic` equals
   the tag version.
 
+`verify` runs whenever the release exists, even if the npm job failed; the npm check then reports that failure.
+When a build, release, or npm job fails, the `report-release` job in `release.yml` opens the issue
+`Release <tag> failed` with the run URL and the failed jobs (no second issue while one is open).
+
 When any check fails, the `report` job opens the issue `Release <tag> verification failed` with the run URL and
 the failed jobs. It does not open a second issue while one with the same title is open. Close the issue after the
 fix.

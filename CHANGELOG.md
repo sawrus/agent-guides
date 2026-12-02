@@ -8,7 +8,8 @@
   arm64, macOS x86_64 under Rosetta (a file check when Rosetta is missing), and Windows. `--version` must equal
   the tag. A second job waits up to 20 minutes until npm `latest` of `@jetrabbits/agentic` equals the tag. On
   failure, a `report` job opens the GitHub issue `Release <tag> verification failed`. `release.yml` calls it after
-  the `release` and `npm` jobs. To check a tag again: `gh workflow run verify-release.yml -f tag=vX.Y.Z`. See
+  the `release` and `npm` jobs, even when the npm job failed. When a build, release, or npm job fails, a
+  `report-release` job opens the issue `Release <tag> failed`. To check a tag again: `gh workflow run verify-release.yml -f tag=vX.Y.Z`. See
   `docs/release-policy.md` (Release verification).
 
 ## v16.6.0

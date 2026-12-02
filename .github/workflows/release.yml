@@ -160,6 +160,8 @@ jobs:
   # issue when something is wrong. Also runnable alone: gh workflow run verify-release.yml -f tag=vX.Y.Z
   verify:
     needs: [release, npm]
+    # Runs whenever the release exists, even if the npm job failed: npm-latest then catches that failure.
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -167,3 +169,33 @@ jobs:
     uses: ./.github/workflows/verify-release.yml
     with:
       tag: ${{ github.ref_name }}
+
+  # Build, release, or npm dispatch failed: open an issue, so the failure does not go unnoticed.
+  report-release:
+    needs: [build, release, npm]
+    if: ${{ failure() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - name: Open an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          title="Release $TAG failed"
+          failed=$(gh run view "$RUN_ID" -R "$REPO" --json jobs \
+            --jq '.jobs[] | select(.conclusion == "failure") | "- " + .name')
+          n=$(gh issue list -R "$REPO" --state open --search "\"$title\" in:title" --json title \
+            --jq "[.[] | select(.title == \"$title\")] | length")
+          if [ "$n" != 0 ]; then
+            echo "An open issue '$title' exists; not creating another."
+            exit 0
+          fi
+          body=$(printf 'The release run for %s failed.\n\nRun: %s\n\nFailed jobs:\n%s\n' "$TAG" "$RUN_URL" "$failed")
+          gh issue create -R "$REPO" --title "$title" --body "$body"
