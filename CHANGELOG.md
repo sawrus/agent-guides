@@ -1,5 +1,17 @@
 # Changelog
 
+## v17.1.1
+
+- CI only; the binary is unchanged. A macOS build job waited 15 minutes for a runner and was cancelled ("The job was
+  not acquired by Runner of type hosted"; GitHub macOS arm64 capacity), and the in-run `report-release` job was
+  skipped, so no issue opened. The new `release-watch.yml` workflow starts after every `Release` run. For a tag run
+  that did not succeed, it opens the issue `Release <tag> failed` (or comments on the open one) with the failed jobs,
+  their failure annotations, and the re-run hint `gh run rerun <id> --failed`. When a later run of the same tag
+  succeeds, it comments and closes the issue.
+- `release.yml` now builds both macOS targets in one `macos-latest` job, so a release needs one scarce macOS runner
+  and not two. The asset names, `.sha256` files, `SHA256SUMS`, and attestation are unchanged. Build jobs have a
+  60-minute timeout. See `docs/release-policy.md`.
+
 ## v17.1.0
 
 - The npm package now installs on Windows from Git Bash, MSYS, and Cygwin. The launcher extracted the release zip

@@ -1,0 +1,87 @@
+name: Release watch
+
+# Watches the Release workflow from outside. A reporter job inside release.yml cannot be trusted: when a build job
+# is cancelled (for example "The job was not acquired by Runner of type hosted", which is GitHub runner capacity),
+# `report-release` can be skipped and no issue opens. This workflow starts after every Release run, so it sees
+# failure, cancelled, timed_out, startup_failure and similar results.
+#
+# It uses the same issue title as `report-release` (`Release <tag> failed`), so the two never duplicate each other.
+# A later successful re-run of the same tag comments on the open issue and closes it.
+#
+# `workflow_run` runs the file from the default branch, so a change here takes effect only after it is merged.
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+  checks: read
+  issues: write
+
+jobs:
+  watch:
+    name: report a failed release run
+    # Tag runs only: head_branch is the tag name for a tag push.
+    if: ${{ startsWith(github.event.workflow_run.head_branch, 'v') }}
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open, update, or close the release issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.workflow_run.head_branch }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -u
+          case "$TAG" in v*.*.*) ;; *) echo "Not a release tag run ($TAG); nothing to do."; exit 0 ;; esac
+          title="Release $TAG failed"
+
+          # Number of the open issue with exactly this title, or empty.
+          issue=$(gh issue list -R "$REPO" --state open --search "\"$title\" in:title" --json number,title \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+
+          if [ "$CONCLUSION" = "success" ]; then
+            if [ -n "$issue" ]; then
+              gh issue comment "$issue" -R "$REPO" --body "Re-run succeeded: $RUN_URL (attempt $ATTEMPT)."
+              gh issue close "$issue" -R "$REPO"
+            else
+              echo "Release run succeeded and no open issue '$title'; nothing to do."
+            fi
+            exit 0
+          fi
+
+          # Jobs that did not succeed: "id<TAB>name<TAB>conclusion".
+          jobs_tsv=$(gh run view "$RUN_ID" -R "$REPO" --attempt "$ATTEMPT" --json jobs \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | [.databaseId, .name, .conclusion] | @tsv' || true)
+
+          list=""
+          notes=""
+          while IFS=$'\t' read -r job_id name job_conclusion; do
+            [ -n "${job_id:-}" ] || continue
+            list="$list- $name ($job_conclusion)"$'\n'
+            # Failure-level annotations hold the cause, for example the runner-capacity message.
+            msgs=$(gh api "repos/$REPO/check-runs/$job_id/annotations" \
+              --jq '.[] | select(.annotation_level == "failure") | .message' 2>/dev/null | head -n 3 | cut -c1-300 || true)
+            if [ -n "$msgs" ]; then
+              notes="$notes- $name: $(printf '%s' "$msgs" | tr '\n' ' ')"$'\n'
+            fi
+          done <<< "$jobs_tsv"
+          [ -n "$list" ] || list="(no failed jobs found; the run may have failed before any job started)"$'\n'
+          [ -n "$notes" ] || notes="(none)"$'\n'
+
+          body=$(printf '%s\n\nConclusion: %s\nRun: %s\nAttempt: %s\n\nFailed, cancelled, or timed out jobs:\n%s\nFailure annotations:\n%s\nIf jobs show "The job was not acquired by Runner", it is GitHub runner capacity: re-run failed jobs (`gh run rerun %s --failed`).\n' \
+            "The release run for $TAG did not succeed." "$CONCLUSION" "$RUN_URL" "$ATTEMPT" "$list" "$notes" "$RUN_ID")
+
+          if [ -n "$issue" ]; then
+            echo "Open issue #$issue exists; adding a comment."
+            gh issue comment "$issue" -R "$REPO" --body "$body"
+          else
+            gh issue create -R "$REPO" --title "$title" --body "$body"
+          fi
