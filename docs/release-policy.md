@@ -4,6 +4,7 @@ covers:
   - .github/workflows/ci.yml
   - bin/agentic.js
   - .github/workflows/verify-release.yml
+  - .github/workflows/release-watch.yml
   - Cargo.toml
   - package.json
   - Makefile
@@ -73,6 +74,28 @@ failure and not as a silent 6-hour wait.
 When a build, release, or npm job fails, the `report-release` job in `release.yml` opens the issue
 `Release <tag> failed` with the run URL and the failed or cancelled jobs (no second issue while one is open). Both report jobs run when any needed job failed
 or was cancelled (`always()` with a check of `needs.*.result`), and they do nothing when all jobs succeeded.
+
+### Release watcher
+
+An in-run reporter is not enough. When a build job waits for a runner and is cancelled, `report-release` can be
+skipped and no issue opens. `release-watch.yml` runs after every `Release` run (`workflow_run`, completed) and
+works from outside:
+
+- For a tag run (`vX.Y.Z`) whose conclusion is not `success` (failure, cancelled, timed_out, startup_failure, and
+  so on), it opens the issue `Release <tag> failed`. This is the title that `report-release` uses, so the two
+  never duplicate each other. If an issue with that title is open, the watcher adds a comment instead.
+- The issue body has the conclusion, the run URL, the attempt number, the failed, cancelled, or timed out jobs, and
+  their failure-level annotations.
+- When a run of the same tag later succeeds, the watcher comments `Re-run succeeded` and closes the open issue.
+- `workflow_run` uses the file on the default branch, so a change to the watcher works only after it is merged.
+
+Common cause: GitHub runner capacity. A job that shows "The job was not acquired by Runner of type hosted" (or
+"Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times") has no steps and
+is not a code bug. Re-run only the failed jobs: `gh run rerun <run-id> --failed`.
+
+To need fewer scarce runners, `release.yml` builds both macOS targets (`x86_64-apple-darwin` and
+`aarch64-apple-darwin`) in one `macos-latest` job. It packs both archives, and the artifact is named `apple-darwin`.
+Asset names, `.sha256` files, `SHA256SUMS`, and attestation do not change. Build jobs have `timeout-minutes: 60`.
 
 When any check fails or is cancelled, the `report` job opens the issue `Release <tag> verification failed` with
 the run URL and the failed or cancelled jobs. It does not open a second issue while one with the same title is open. Close the issue after the

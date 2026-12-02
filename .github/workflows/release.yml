@@ -14,22 +14,28 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # `target` names the job, the cache key and the uploaded artifact; `rust_targets` is what it builds.
+          # Both macOS targets build in one job: macOS arm64 runners are scarce, and one job needs one runner.
           - target: x86_64-unknown-linux-musl
+            rust_targets: x86_64-unknown-linux-musl
             os: ubuntu-latest
           - target: aarch64-unknown-linux-musl
+            rust_targets: aarch64-unknown-linux-musl
             os: ubuntu-latest
-          - target: x86_64-apple-darwin
-            os: macos-latest
-          - target: aarch64-apple-darwin
+          - target: apple-darwin
+            rust_targets: x86_64-apple-darwin,aarch64-apple-darwin
             os: macos-latest
           - target: x86_64-pc-windows-msvc
+            rust_targets: x86_64-pc-windows-msvc
             os: windows-latest
     runs-on: ${{ matrix.os }}
+    # A stuck job ends as a failure and not as a silent 6-hour wait.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.rust_targets }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
@@ -66,7 +72,13 @@ jobs:
 
       - name: Build (native)
         if: matrix.target != 'aarch64-unknown-linux-musl' && matrix.target != 'x86_64-unknown-linux-musl'
-        run: cargo build --release --target ${{ matrix.target }}
+        shell: bash
+        run: |
+          for t in ${RUST_TARGETS//,/ }; do
+            cargo build --release --target "$t"
+          done
+        env:
+          RUST_TARGETS: ${{ matrix.rust_targets }}
 
       # The first HTTPS request runs ring's CPU detection. QEMU's Nehalem model has no AVX, so an AVX
       # instruction stops the release here (SIGILL) instead of on a user's machine.
@@ -83,20 +95,20 @@ jobs:
       - name: Package (unix)
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          RUST_TARGETS: ${{ matrix.rust_targets }}
         run: |
           # Asset naming must match upgrade::release_asset_name():
           # agentic-<arch>-<os>.tar.gz
-          arch="${{ matrix.target }}"
-          case "$arch" in
-            x86_64-unknown-linux-musl)  name="agentic-x86_64-unknown-linux-musl" ;;
-            aarch64-unknown-linux-musl) name="agentic-aarch64-unknown-linux-musl" ;;
-            x86_64-apple-darwin)        name="agentic-x86_64-apple-darwin" ;;
-            aarch64-apple-darwin)       name="agentic-aarch64-apple-darwin" ;;
-          esac
-          mkdir -p dist
-          cp "target/${{ matrix.target }}/release/agentic" dist/agentic
-          tar -czf "$name.tar.gz" -C dist agentic
-          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          # The macOS job packs both of its targets; the others pack one.
+          for t in ${RUST_TARGETS//,/ }; do
+            name="agentic-$t"
+            rm -rf dist
+            mkdir -p dist
+            cp "target/$t/release/agentic" dist/agentic
+            tar -czf "$name.tar.gz" -C dist agentic
+            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          done
 
       - name: Package (windows)
         if: runner.os == 'Windows'
