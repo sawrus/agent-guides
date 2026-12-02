@@ -118,12 +118,23 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    # id-token and attestations: signed build provenance for the archives (`gh attestation verify`).
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
       - name: Combined SHA256SUMS
         run: cat *.sha256 > SHA256SUMS
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            agentic-*.tar.gz
+            agentic-*.zip
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:

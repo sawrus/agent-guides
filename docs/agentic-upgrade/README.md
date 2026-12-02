@@ -12,6 +12,8 @@ covers:
 
 `agentic upgrade [--project-dir <path>] [--force] [--dry-run]` updates the release
 binary and then synchronizes instructions with the newly installed executable.
+The release archive must match its line in the release `SHA256SUMS`; otherwise the
+upgrade stops and keeps the installed binary.
 An explicit `AGENTIC_KB_DIR` retains priority. Without that override, upgraded
 release instructions come from the new binary.
 

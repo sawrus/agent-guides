@@ -119,6 +119,56 @@ pub fn release_asset_url(tag: &str) -> String {
     format!("{RELEASES_DOWNLOAD}/{tag}/{}", release_asset_name())
 }
 
+/// Direct download link of the release checksum list (`<hex>  <asset>` per line, written by `release.yml`).
+pub fn release_sums_url(tag: &str) -> String {
+    format!("{RELEASES_DOWNLOAD}/{tag}/{RELEASE_SUMS}")
+}
+
+const RELEASE_SUMS: &str = "SHA256SUMS";
+
+/// The expected SHA-256 (lowercase hex) of `asset` in a `sha256sum`/`shasum -a 256` list. Accepts uppercase
+/// hex (PowerShell `Get-FileHash`), the `*` binary-mode marker, CRLF line ends, and a UTF-8 BOM.
+pub fn expected_sha256(sums: &str, asset: &str) -> Option<String> {
+    sums.trim_start_matches('\u{feff}')
+        .lines()
+        .find_map(|line| {
+            let (hash, name) = line.trim().split_once(char::is_whitespace)?;
+            let name = name.trim_start();
+            let name = name.strip_prefix('*').unwrap_or(name);
+            let valid = hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit());
+            (valid && name == asset).then(|| hash.to_ascii_lowercase())
+        })
+}
+
+/// Checks the archive bytes against the release checksum list. An asset without a line fails.
+pub fn verify_asset_checksum(sums: &str, asset: &str, bytes: &[u8]) -> Result<(), String> {
+    let expected = expected_sha256(sums, asset)
+        .ok_or_else(|| format!("{RELEASE_SUMS} has no SHA-256 line for '{asset}'"))?;
+    let actual = crate::util::sha256_hex(bytes);
+    if actual != expected {
+        return Err(format!(
+            "SHA-256 of '{asset}' does not match {RELEASE_SUMS}: expected {expected}, got {actual}"
+        ));
+    }
+    Ok(())
+}
+
+fn download_release_sums(client: &reqwest::blocking::Client, tag: &str) -> crate::Result<String> {
+    let url = release_sums_url(tag);
+    let failed = |e: String| -> crate::AnyError {
+        format!(
+            "Failed to download {url}: {e}. The binary was not replaced: agentic installs only an archive \
+             that matches the release checksums."
+        )
+        .into()
+    };
+    let response = client.get(&url).send().map_err(|e| failed(e.to_string()))?;
+    let response = response
+        .error_for_status()
+        .map_err(|e| failed(e.to_string()))?;
+    response.text().map_err(|e| failed(e.to_string()))
+}
+
 pub fn release_asset_name() -> String {
     let os = match std::env::consts::OS {
         "macos" => "apple-darwin",
@@ -238,7 +288,10 @@ pub fn upgrade_binary(app: &mut App) -> crate::Result<Option<std::path::PathBuf>
         );
         ui::log(
             app,
-            &format!("DRY-RUN download asset {}", release_asset_name()),
+            &format!(
+                "DRY-RUN download asset {} and check it against {RELEASE_SUMS}",
+                release_asset_name()
+            ),
         );
         return Ok(None);
     }
@@ -285,6 +338,12 @@ pub fn upgrade_binary(app: &mut App) -> crate::Result<Option<std::path::PathBuf>
             format!("Failed to download release asset: {e}").into()
         })?
         .bytes()?;
+
+    // Check the archive before extraction; any failure keeps the installed binary.
+    let sums = download_release_sums(&client, &tag)?;
+    verify_asset_checksum(&sums, &asset_name, &bytes)
+        .map_err(|e| -> crate::AnyError { format!("{e}. The binary was not replaced.").into() })?;
+    ui::log(app, &format!("Checked {asset_name} against {RELEASE_SUMS}"));
 
     let binary = if asset_name.ends_with(".tar.gz") {
         extract_binary_from_tar_gz(&bytes)?
@@ -481,6 +540,100 @@ exit 7
                 "https://github.com/sawrus/agent-guides/releases/download/v16.2.0/{}",
                 release_asset_name()
             )
+        );
+    }
+
+    const ASSET: &str = "agentic-x86_64-unknown-linux-musl.tar.gz";
+
+    #[test]
+    fn checksum_list_parsing() {
+        let lower = "a".repeat(64);
+        let upper = "AB".repeat(32);
+        let sums = format!(
+            "\u{feff}{lower}  agentic-aarch64-apple-darwin.tar.gz\r\n\
+             {upper}  agentic-x86_64-pc-windows-msvc.zip\r\n\
+             \n\
+             not-a-hash  {ASSET}\n\
+             {}  agentic-x86_64-unknown-linux-musl.tar.gz.sha256\n\
+             {} *{ASSET}\n",
+            "c".repeat(64),
+            "d".repeat(64),
+        );
+        assert_eq!(
+            expected_sha256(&sums, "agentic-aarch64-apple-darwin.tar.gz"),
+            Some(lower)
+        );
+        assert_eq!(
+            expected_sha256(&sums, "agentic-x86_64-pc-windows-msvc.zip"),
+            Some("ab".repeat(32))
+        );
+        // The binary marker is tolerated; a bad hash and a similar name never match.
+        assert_eq!(expected_sha256(&sums, ASSET), Some("d".repeat(64)));
+        assert_eq!(expected_sha256(&sums, "agentic"), None);
+        assert_eq!(expected_sha256("", ASSET), None);
+        assert_eq!(
+            expected_sha256(&format!("{}  {ASSET}", "e".repeat(63)), ASSET),
+            None
+        );
+    }
+
+    #[test]
+    fn checksum_verification_fails_closed() {
+        let bytes = b"release archive bytes";
+        let good = crate::util::sha256_hex(bytes);
+        assert!(verify_asset_checksum(&format!("{good}  {ASSET}\n"), ASSET, bytes).is_ok());
+        assert!(verify_asset_checksum(
+            &format!("{}  {ASSET}\r\n", good.to_ascii_uppercase()),
+            ASSET,
+            bytes
+        )
+        .is_ok());
+        let mismatch =
+            verify_asset_checksum(&format!("{}  {ASSET}\n", "0".repeat(64)), ASSET, bytes)
+                .unwrap_err();
+        assert!(mismatch.contains("does not match"), "{mismatch}");
+        let missing =
+            verify_asset_checksum(&format!("{good}  other.tar.gz\n"), ASSET, bytes).unwrap_err();
+        assert!(missing.contains("no SHA-256 line"), "{missing}");
+    }
+
+    /// Live check against a published release: `AGENTIC_LIVE_CHECKSUM_TAG=v16.5.0 cargo test --bin agentic
+    /// live_release_checksum -- --ignored`. Not part of the default suite (network).
+    #[test]
+    #[ignore]
+    fn live_release_checksum() {
+        let tag = std::env::var("AGENTIC_LIVE_CHECKSUM_TAG").unwrap_or_else(|_| "v16.5.0".into());
+        let client = http_client(None, true).unwrap();
+        let sums = download_release_sums(&client, &tag).unwrap();
+        let asset = release_asset_name();
+        let bytes = client
+            .get(release_asset_url(&tag))
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .unwrap();
+        verify_asset_checksum(&sums, &asset, &bytes).unwrap();
+        let mut tampered = bytes.to_vec();
+        tampered[0] ^= 1;
+        assert!(verify_asset_checksum(&sums, &asset, &tampered).is_err());
+        validate_binary(&extract_binary_from_tar_gz_or_zip(&asset, &bytes)).unwrap();
+    }
+
+    fn extract_binary_from_tar_gz_or_zip(asset: &str, bytes: &[u8]) -> Vec<u8> {
+        if asset.ends_with(".tar.gz") {
+            extract_binary_from_tar_gz(bytes).unwrap()
+        } else {
+            extract_binary_from_zip(bytes).unwrap()
+        }
+    }
+
+    #[test]
+    fn sums_url_points_to_direct_download() {
+        assert_eq!(
+            release_sums_url("v16.2.0"),
+            "https://github.com/sawrus/agent-guides/releases/download/v16.2.0/SHA256SUMS"
         );
     }
 

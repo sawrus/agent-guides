@@ -138,9 +138,25 @@ To find the latest release, `upgrade` reads the tag from the redirect of
 `https://github.com/sawrus/agent-guides/releases/latest`. This page has no GitHub API rate limit. When the page
 fails, `upgrade` asks the GitHub API (with `GITHUB_TOKEN` or `GH_TOKEN`, if set, only for github.com) and prints
 a warning. No token is needed and none is built into the binary. The binary comes from the direct link `https://github.com/sawrus/agent-guides/releases/download/<tag>/<asset>`.
+Before extraction, `upgrade` downloads `SHA256SUMS` of the same release from the same direct link and compares the
+SHA-256 of the archive with the line for the asset. The check fails closed: when `SHA256SUMS` is missing, has no
+line for the asset, or has a different hash, `upgrade` stops with an error and does not replace the binary. A
+release without an asset for this platform is still skipped with a warning. The npm launcher (`bin/agentic.js`)
+and the bootstrap script (`install`) check the archive against `SHA256SUMS` in the same way before extraction.
 `AGENTIC_SKIP_BINARY_UPGRADE=1` skips the GitHub release query and the binary replacement: `upgrade` only
 refreshes the project (offline machines, CI, a pinned binary). `--no-doctor` (or `AGENTIC_DOCTOR=0`) skips the
 doctor smoke checks after the synchronization, also in the new binary after a binary upgrade.
+
+#### Verify a release binary
+
+Every release has a `SHA256SUMS` file and signed build provenance (GitHub artifact attestations) for each archive.
+To check a downloaded archive by hand:
+
+```bash
+gh attestation verify agentic-x86_64-unknown-linux-musl.tar.gz -R sawrus/agent-guides
+curl -fsSLO https://github.com/sawrus/agent-guides/releases/download/<tag>/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS   # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
+```
 
 The doctor finds integration errors in the smoke output. For Claude Code `stream-json` output it parses each
 line: in the `init` line only a `failed` entry in `mcp_servers` counts, and in the `result` line only
