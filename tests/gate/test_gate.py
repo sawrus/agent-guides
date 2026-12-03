@@ -212,6 +212,23 @@ class RecordSchema(unittest.TestCase):
         self.assertNotEqual(records[0]['record_id'], records[1]['record_id'])
         self.assertEqual(records[-1]['record_id'], last(root)['record_id'])
 
+    def test_huge_check_output_cannot_blow_the_history_cap(self):
+        root = project(GREEN)
+        record = {'n': 1, 'checks': [{'command': 'x', 'exit': 1, 'seconds': 0, 'tail': 'é' * 200000}]}
+        gate.append_history(root, record)
+        text = (root / '.agentic/gate/history.jsonl').read_text(encoding='utf-8')
+        self.assertLess(len(text.encode('utf-8')), gate.HISTORY_MAX_LINE)
+        self.assertEqual(json.loads(text)['n'], 1)
+
+    def test_history_removes_a_leftover_tmp_file(self):
+        root = project(GREEN)
+        (root / '.agentic/gate').mkdir(parents=True)
+        leftover = root / '.agentic/gate/history.jsonl.tmp'
+        leftover.write_text('junk')
+        gate.append_history(root, {'n': 1})
+        self.assertFalse(leftover.exists())
+        self.assertEqual(len((root / '.agentic/gate/history.jsonl').read_text().splitlines()), 1)
+
     def test_history_is_capped_by_lines_and_bytes(self):
         root = project(GREEN)
         old = (gate.HISTORY_MAX_LINES, gate.HISTORY_MAX_BYTES)
@@ -279,42 +296,73 @@ class CiGate(unittest.TestCase):
 
     def test_agent_from_trailers(self):
         root = branch(GREEN)
-        commit(root, {'app.py': 'x = 2\n'}, 'change\n\nCo-Authored-By: Claude Opus <noreply@anthropic.com>')
-        self.assertEqual(self.agent(root), ('claude', 'claude', ['trailer:co-authored-by:claude']))
-        commit(root, {'app.py': 'x = 3\n'}, 'more\n\nGenerated with Claude Code')
+        commit(root, {'app.py': 'x = 2\n'}, 'change\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>')
+        self.assertEqual(self.agent(root), ('claude', None, ['trailer:co-authored-by:claude']))
+        commit(root, {'app.py': 'x = 3\n'}, 'more\n\nGenerated with [Claude Code](https://claude.com/claude-code)')
         self.assertEqual(self.agent(root)[2],
-                         ['trailer:generated-with:claude-code', 'trailer:co-authored-by:claude'])
+                         ['trailer:co-authored-by:claude', 'trailer:generated-with:claude-code'])
         root = branch(GREEN)
-        commit(root, {'app.py': 'x = 2\n'}, 'c\n\nCo-authored-by: Copilot <x@users.noreply.github.com>')
-        self.assertEqual(self.agent(root)[:2], ('copilot', 'copilot'))
+        commit(root, {'app.py': 'x = 2\n'}, 'c\n\nCo-authored-by: Copilot <198982749+Copilot@users.noreply.github.com>')
+        self.assertEqual(self.agent(root), ('copilot', None, ['trailer:co-authored-by:copilot']))
         root = branch(GREEN)
         commit(root, {'app.py': 'x = 2\n'}, 'c\n\nCo-authored-by: Cursor Agent <cursoragent@cursor.com>')
         self.assertEqual(self.agent(root), ('cursor', None, ['trailer:co-authored-by:cursor']))
+        root = branch(GREEN)
+        commit(root, {'app.py': 'x = 2\n'}, 'c\n\nCo-authored-by: Codex <noreply@openai.com>')
+        self.assertEqual(self.agent(root)[0], 'codex')
+
+    def test_people_with_agent_words_are_not_agents(self):
+        for who in ('Claude Dupont <claude@example.com>', 'Jean-Claude Van <jc@example.com>',
+                    'Ann <ann@openai.com>', 'Bob <bob@cursor.com>', 'Copilot Fan <cf@example.com>'):
+            root = branch(GREEN)
+            commit(root, {'app.py': 'x = 2\n'}, f'c\n\nCo-authored-by: {who}')
+            self.assertEqual(self.agent(root), (None, None, []), who)
+
+    def test_trailer_text_in_the_body_is_not_a_trailer(self):
+        root = branch(GREEN)
+        commit(root, {'app.py': 'x = 2\n'}, 'c\n\nI said Co-Authored-By: Claude <noreply@anthropic.com> here\n\nmore')
+        self.assertEqual(self.agent(root), (None, None, []))
 
     def test_agent_from_branch_and_bot(self):
         root = branch(GREEN)
         commit(root, {'app.py': 'x = 2\n'})
-        self.assertEqual(self.agent(root, {'GITHUB_HEAD_REF': 'codex/fix-bug'}),
-                         ('codex', 'codex', ['branch:codex/']))
+        self.assertEqual(self.agent(root, {'GITHUB_HEAD_REF': 'codex/fix-bug'}), ('codex', None, ['branch:codex/']))
         self.assertEqual(self.agent(root, {'CI_MERGE_REQUEST_SOURCE_BRANCH_NAME': 'claude/x'})[0], 'claude')
-        self.assertEqual(self.agent(root, {'GITHUB_ACTOR': 'copilot-swe-agent[bot]'}),
-                         ('copilot', 'copilot', ['bot:copilot-swe-agent[bot]']))
-        self.assertEqual(self.agent(root, {'GITLAB_CI': 'true', 'GITLAB_USER_LOGIN': 'claude[bot]'})[0], 'claude')
         event = Path(tempfile.mkdtemp()) / 'event.json'
         event.write_text('{"pull_request": {"user": {"login": "chatgpt-codex-connector[bot]"}}}')
-        self.assertEqual(self.agent(root, {'GITHUB_EVENT_PATH': str(event)})[0], 'codex')
+        self.assertEqual(self.agent(root, {'GITHUB_EVENT_PATH': str(event)}),
+                         ('codex', None, ['bot:chatgpt-codex-connector[bot]']))
 
-    def test_agent_conflict_prefers_bot_and_notes_others(self):
+    def test_actor_is_the_last_resort(self):
+        root = branch(GREEN)
+        commit(root, {'app.py': 'x = 2\n'})
+        self.assertEqual(self.agent(root, {'GITHUB_ACTOR': 'copilot-swe-agent[bot]'}),
+                         ('copilot', None, ['actor:copilot-swe-agent[bot]']))
+        self.assertEqual(self.agent(root, {'GITLAB_CI': 'true', 'GITLAB_USER_LOGIN': 'claude[bot]'})[0], 'claude')
+        # A human PR author: one Copilot push does not make the change a Copilot change.
+        event = Path(tempfile.mkdtemp()) / 'event.json'
+        event.write_text('{"pull_request": {"user": {"login": "alice"}}}')
+        self.assertEqual(self.agent(root, {'GITHUB_EVENT_PATH': str(event), 'GITHUB_ACTOR': 'Copilot'}),
+                         (None, None, []))
+        # The actor ranks below the branch prefix.
+        self.assertEqual(self.agent(root, {'GITHUB_ACTOR': 'Copilot', 'GITHUB_HEAD_REF': 'codex/x'})[2],
+                         ['branch:codex/', 'conflict:copilot'])
+
+    def test_odd_event_files_do_not_crash(self):
+        root = branch(GREEN)
+        commit(root, {'app.py': 'x = 2\n'})
+        for text in ('{"pull_request": {"user": {"login": 5}}}', '{"pull_request": {"user": "x"}}',
+                     '{"pull_request": null}', '[]', 'not json'):
+            event = Path(tempfile.mkdtemp()) / 'event.json'
+            event.write_text(text)
+            self.assertEqual(self.agent(root, {'GITHUB_EVENT_PATH': str(event)}), (None, None, []), text)
+        self.assertEqual(self.agent(root, {'GITHUB_ACTOR': 5}), (None, None, []))
+
+    def test_agent_conflict_prefers_trailer_over_branch(self):
         root = branch(GREEN)
         commit(root, {'app.py': 'x = 2\n'}, 'c\n\nCo-Authored-By: Claude <noreply@anthropic.com>')
-        agent, _, evidence = self.agent(root, {'GITHUB_ACTOR': 'Copilot', 'GITHUB_HEAD_REF': 'codex/x'})
-        self.assertEqual((agent, evidence), ('copilot', ['bot:Copilot', 'conflict:claude,codex']))
-
-    def test_no_agent_evidence_leaves_agent_null(self):
-        root = branch(GREEN)
-        commit(root, {'app.py': 'x = 2\n'}, 'Fix claude parser\n\nCo-authored-by: Alice <a@example.com>')
-        self.assertEqual(self.agent(root, {'GITHUB_ACTOR': 'alice', 'GITHUB_HEAD_REF': 'feature/claude-docs'}),
-                         (None, None, []))
+        agent, _, evidence = self.agent(root, {'GITHUB_HEAD_REF': 'codex/x'})
+        self.assertEqual((agent, evidence), ('claude', ['trailer:co-authored-by:claude', 'conflict:codex']))
 
     def test_no_changes_runs_nothing(self):
         root = branch(RED)

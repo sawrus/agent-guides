@@ -46,6 +46,7 @@ CHECK_TIMEOUT = 600
 SCHEMA_VERSION = 1
 HISTORY_MAX_LINES = 1000
 HISTORY_MAX_BYTES = 1_000_000
+HISTORY_MAX_LINE = 64_000
 STOP_REUSE_SECONDS = float(os.environ.get('AGENTIC_GATE_STOP_REUSE_SECONDS') or 10)  # tests set 0
 STOP_LOCK_SECONDS = 960  # longer than the 900 s Stop hook timeout: an older lock is stale
 STOP_LOCK_WAIT_SECONDS = 300  # a live owner: wait this long, then run without the lock
@@ -200,26 +201,51 @@ def save(project, name, data):
         pass
 
 
+def history_line(record):
+    """One JSON line for the history. A line over HISTORY_MAX_LINE bytes loses check output, then detail lists."""
+    line = json.dumps(record, ensure_ascii=False, separators=(',', ':'))
+    if len(line.encode('utf-8')) <= HISTORY_MAX_LINE:
+        return line
+    small = dict(record)
+    small['checks'] = [{**c, 'tail': str(c.get('tail', ''))[-500:]} for c in record.get('checks') or []
+                       if isinstance(c, dict)]
+    line = json.dumps(small, ensure_ascii=False, separators=(',', ':'))
+    if len(line.encode('utf-8')) > HISTORY_MAX_LINE:
+        small['checks'] = [{**c, 'tail': ''} for c in small['checks']]
+        small['changed'] = list(record.get('changed') or [])[:20]
+        small['findings'] = list(record.get('findings') or [])[:20]
+        line = json.dumps(small, ensure_ascii=False, separators=(',', ':'))
+    return line
+
+
 def append_history(project, record):
     """Append the record as one JSON line to `.agentic/gate/history.jsonl` and keep the newest lines within
-    HISTORY_MAX_LINES and HISTORY_MAX_BYTES. The caller holds the stop lock. Never raises."""
+    HISTORY_MAX_LINES and HISTORY_MAX_BYTES. The caller holds the stop lock. Best effort: it never raises, and a
+    line can be lost when the file is locked (Windows) or the stop lock was not taken."""
     path = project / '.agentic/gate/history.jsonl'
-    line = json.dumps(record, ensure_ascii=False, separators=(',', ':'))
+    temp = path.with_name(path.name + '.tmp')
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
             lines = [item for item in path.read_text(encoding='utf-8').splitlines() if item.strip()]
         except (OSError, ValueError):
             lines = []
-        lines.append(line)
-        lines = lines[-HISTORY_MAX_LINES:]
-        while len(lines) > 1 and sum(len(item.encode('utf-8')) + 1 for item in lines) > HISTORY_MAX_BYTES:
-            lines.pop(0)
-        temp = path.with_name(path.name + '.tmp')
-        temp.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        lines.append(history_line(record))
+        kept, total = [], 0
+        for item in reversed(lines[-HISTORY_MAX_LINES:]):  # newest first; sizes are computed once
+            total += len(item.encode('utf-8')) + 1
+            if kept and total > HISTORY_MAX_BYTES:
+                break
+            kept.append(item)
+        temp.write_text('\n'.join(reversed(kept)) + '\n', encoding='utf-8')
         os.replace(temp, path)
     except OSError:
         pass
+    finally:
+        try:
+            temp.unlink()  # a leftover from a failed or killed write
+        except OSError:
+            pass
 
 
 def git_head(project):
@@ -666,46 +692,69 @@ def docs_findings(project, config, merge_base, files):
 
 # Agent attribution in CI mode: evidence from commit trailers, the branch name, and the bot login. A guess is
 # listed in `agent_evidence`; with no evidence `agent` stays null. A person is never guessed.
-AGENT_NAMES = (('claude', r'claude|anthropic'), ('copilot', r'copilot'), ('codex', r'codex|openai'),
-               ('cursor', r'cursor'), ('gemini', r'gemini'))
-AGENT_HOSTS = ('claude', 'codex', 'copilot')  # agents that are also gate hosts
 BRANCH_PREFIXES = ('copilot/', 'codex/', 'claude/', 'cursor/', 'gemini/')
 BOT_LOGINS = (('copilot', r'^copilot(\[bot\])?$|^copilot-swe-agent(\[bot\])?$'), ('claude', r'^claude(\[bot\])?$'),
               ('codex', r'^chatgpt-codex-connector(\[bot\])?$|^codex(\[bot\])?$'),
               ('cursor', r'^cursor(agent)?(\[bot\])?$'))
+# Known identities in `Co-authored-by` trailers: (agent, name pattern, email pattern). A person whose name only
+# contains such a word does not match.
+TRAILER_AGENTS = (
+    ('claude', r'^Claude( Code| Opus| Sonnet| Haiku)?( [0-9.]+)?$', r'^noreply@anthropic\.com$'),
+    ('copilot', r'^Copilot$', r'(^|\+)copilot@users\.noreply\.github\.com$'),
+    ('codex', r'^(OpenAI )?Codex$', r'^noreply@openai\.com$|chatgpt-codex-connector\[bot\]@users\.noreply\.github\.com$'),
+    ('cursor', r'^Cursor( Agent)?$', r'^cursoragent@cursor\.com$'),
+    ('gemini', r'^Gemini( CLI| Code Assist)?$', r'^$'),
+)
 
 
-def agent_from_text(text):
-    return next((name for name, pattern in AGENT_NAMES if re.search(pattern, text, re.I)), None)
+def trailer_agent(value):
+    """Agent named by one `Name <email>` trailer value, or None."""
+    match = re.match(r'^\s*(.*?)\s*(?:<([^>]*)>)?\s*$', value)
+    name, email = (match.group(1), (match.group(2) or '').strip()) if match else ('', '')
+    for agent, name_pattern, email_pattern in TRAILER_AGENTS:
+        if re.search(name_pattern, name, re.I) or (email and re.search(email_pattern, email, re.I)):
+            return agent
+    return None
+
+
+def login_agent(login):
+    return next((name for name, pattern in BOT_LOGINS if re.search(pattern, login, re.I)), None)
 
 
 def detect_agent(project, merge_base, env):
-    """(agent, host, evidence) for a change. Bot login wins over commit trailers, trailers over the branch name."""
-    bots, trailers, branches = [], [], []
-    logins = [env.get('GITLAB_USER_LOGIN') if env.get('GITLAB_CI') == 'true' else env.get('GITHUB_ACTOR')]
+    """(agent, host, evidence) for a change. Priority: bot PR author, commit trailers, branch prefix, run actor
+    (only as a last resort, and only the actor: it is the account that started the run). `host` stays None in CI."""
+    authors, trailers, branches, actors = [], [], [], []
+    author = None
     try:
         event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
-        logins.insert(0, ((event.get('pull_request') or {}).get('user') or {}).get('login'))
-    except (KeyError, OSError, ValueError, AttributeError):
+        user = (event.get('pull_request') or {}).get('user')
+        author = user.get('login') if isinstance(user, dict) else None
+    except (KeyError, OSError, ValueError, AttributeError, TypeError):
         pass
-    for login in dict.fromkeys(item for item in logins if item):
-        for name, pattern in BOT_LOGINS:
-            if re.search(pattern, login, re.I):
-                bots.append((name, f'bot:{login}'))
-    log = git_out(project, 'log', '--format=%B', f'{merge_base}..HEAD') or ''
-    for line in log.splitlines():
-        text = line.strip()
-        if re.match(r'co-authored-by:', text, re.I):
-            name = agent_from_text(text)
-            if name:
-                trailers.append((name, f'trailer:co-authored-by:{name}'))
-        elif re.search(r'generated with .*claude code', text, re.I):
-            trailers.append(('claude', 'trailer:generated-with:claude-code'))
+    if isinstance(author, str) and author:
+        name = login_agent(author)
+        if name:
+            authors.append((name, f'bot:{author}'))
+    else:  # no PR author: the actor is all we have
+        actor = env.get('GITLAB_USER_LOGIN') if env.get('GITLAB_CI') == 'true' else env.get('GITHUB_ACTOR')
+        name = login_agent(actor) if isinstance(actor, str) and actor else None
+        if name:
+            actors.append((name, f'actor:{actor}'))
+    values = git_out(project, 'log', '--format=%(trailers:key=Co-authored-by,valueonly,unfold)',
+                     f'{merge_base}..HEAD') or ''
+    for value in values.splitlines():
+        name = trailer_agent(value) if value.strip() else None
+        if name:
+            trailers.append((name, f'trailer:co-authored-by:{name}'))
+    body = git_out(project, 'log', '--format=%B', f'{merge_base}..HEAD') or ''
+    if re.search(r'^\s*generated with .*claude code', body, re.I | re.M):
+        trailers.append(('claude', 'trailer:generated-with:claude-code'))
     branch = env.get('GITHUB_HEAD_REF') or env.get('CI_MERGE_REQUEST_SOURCE_BRANCH_NAME') or ''
     for prefix in BRANCH_PREFIXES:
         if branch.lower().startswith(prefix):
             branches.append((prefix[:-1], f'branch:{prefix}'))
-    found = bots + trailers + branches
+    found = authors + trailers + branches + actors
     if not found:
         return None, None, []
     agent = found[0][0]
@@ -713,7 +762,7 @@ def detect_agent(project, merge_base, env):
     others = sorted({name for name, _ in found if name != agent})
     if others:
         evidence.append('conflict:' + ','.join(others))
-    return agent, (agent if agent in AGENT_HOSTS else None), evidence
+    return agent, None, evidence
 
 
 def ci_record(project, base=None, commands=None, env=None):

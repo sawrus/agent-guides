@@ -454,7 +454,7 @@ fn report_summarizes_records() {
     agentic(home.path())
         .arg("report")
         .arg(root)
-        .args(["--since", "2026-11-02", "--newest", "1"])
+        .args(["--since", "2026-11-2", "--newest", "1"])
         .assert()
         .success()
         .stdout(predicate::str::contains("Acceptance rate: 0.0%"))

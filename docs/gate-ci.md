@@ -206,7 +206,7 @@ removes a key, or changes its meaning, needs a new `schema_version`.
 | `time` | string | Local time of the runner, `YYYY-MM-DDTHH:MM:SS`, no zone (kept for compatibility). |
 | `time_utc` | string | UTC time, `YYYY-MM-DDTHH:MM:SSZ`. |
 | `session` | string or null | Host session id (`stop`); `null` in CI. |
-| `host` | string or null | `claude`, `codex`, `opencode`, or `copilot` (`stop`). In CI: `claude`, `codex`, or `copilot` when the evidence names that agent, else `null`. |
+| `host` | string or null | The host whose hook ran: `claude`, `codex`, `opencode`, or `copilot` (`stop`). Always `null` in CI; the guess lives in `agent` and `agent_evidence`. |
 | `agent` | string or null | The agent that made the change. `stop`: the host. `ci`: a guess from evidence (see [Agent attribution](#agent-attribution-in-ci)): `claude`, `copilot`, `codex`, `cursor`, or `gemini`. `null` when nothing matches. The gate never writes `human`. |
 | `agent_evidence` | array of strings | Which rules matched, for example `hook:claude`, `bot:copilot-swe-agent[bot]`, `trailer:co-authored-by:claude`, `branch:codex/`. Empty when `agent` is `null`. |
 | `agentic_version` | string or null | Version of the agentic binary that ran CI mode (for example `v17.2.0`); `null` when the hook runs the installed runtime. |
@@ -254,13 +254,18 @@ removes a key, or changes its meaning, needs a new `schema_version`.
 The CI gate cannot know who wrote a change. It looks for evidence in the pull or merge request and records it in
 `agent_evidence`, so you can audit the guess. The rules, in order of priority:
 
-1. The bot login of the pull request author (`pull_request.user.login` in the GitHub event) or of the run
-   actor (`GITHUB_ACTOR`, `GITLAB_USER_LOGIN`): `Copilot` and `copilot-swe-agent[bot]`, `claude[bot]`,
-   `chatgpt-codex-connector[bot]`, `cursoragent`.
-2. Commit trailers in `base..HEAD`: a `Co-Authored-By:` line that names Claude, Anthropic, Copilot, Codex, OpenAI,
-   Cursor, or Gemini, and the line `Generated with Claude Code`.
+1. The bot login of the pull request author (`pull_request.user.login` in the GitHub event): `Copilot` and
+   `copilot-swe-agent[bot]`, `claude[bot]`, `chatgpt-codex-connector[bot]`, `cursoragent`.
+2. Commit trailers in `base..HEAD`. A `Co-authored-by:` trailer counts only when it names a known agent: by email
+   (`noreply@anthropic.com`, `...+Copilot@users.noreply.github.com`, `noreply@openai.com`, the Codex bot,
+   `cursoragent@cursor.com`) or by an exact name (`Claude`, `Claude Opus 4.5`, `Copilot`, `Codex`, `Cursor Agent`,
+   `Gemini`). A person with such a word in the name (`Claude Dupont`, `Jean-Claude`) or an address at one of
+   these companies does not count. The line `Generated with [Claude Code]` also counts.
 3. The source branch prefix (`GITHUB_HEAD_REF`, `CI_MERGE_REQUEST_SOURCE_BRANCH_NAME`): `copilot/`, `codex/`,
    `claude/`, `cursor/`, `gemini/`.
+4. The bot login of the run actor (`GITHUB_ACTOR`, `GITLAB_USER_LOGIN`), only when the pull request author is
+   unknown (no event file, or a run that is not a pull request). Evidence: `actor:<login>`. The actor pushed
+   once; it is not the author, so this rule ranks last.
 
 The first rule that matches picks `agent`. When another rule names a different agent, `agent_evidence` ends with
 `conflict:<names>`. If no rule matches, `agent` stays `null`. A person is never guessed: a change without a
@@ -270,7 +275,11 @@ is not found.
 ### Stop history
 
 Each Stop also appends its record as one JSON line to `.agentic/gate/history.jsonl`. The file keeps the newest
-1000 records and at most 1 MB. `last.json` keeps only the latest record.
+1000 records and at most 1 MB. `last.json` keeps only the latest record. A line over 64 KB loses the long check
+output first.
+
+The history is best effort. A line can be lost when the file is locked (Windows) or when the stop lock was not
+taken. The next write removes a leftover `history.jsonl.tmp`.
 
 ## Limits
 

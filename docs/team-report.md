@@ -68,7 +68,7 @@ agentic report [<path>...] [--format markdown|json] [--since <date>] [--newest <
 |---|---|
 | `<path>` | A record file or a folder. Repeat it for more. Default: `.agentic/gate/` of the current project. |
 | `--format` | `markdown` (default) or `json`. |
-| `--since <date>` | Keep records that are not older than the date: `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS`. The report compares it with `time_utc`, or with `time` in older records. Records without a time are dropped. |
+| `--since <date>` | Keep records that are not older than the date (compared as UTC datetimes; `2026-1-5` works): `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS`. The report compares it with `time_utc`, or with `time` in older records. Records without a time are dropped. |
 | `--newest <n>` | Number of not accepted records to list. Default: `10`. |
 
 Rules for the input:
@@ -93,7 +93,7 @@ depend on the acceptance rate.
 - The most frequent finding codes.
 - The newest not accepted records, with the repository, the pull or merge request number, and the run URL.
 
-Stop records name the agent (the host). The CI gate guesses the agent from the bot login, commit trailers, and
+Stop records name the agent (the host). CI records have no host, so they count as `unknown` in the host table. The CI gate guesses the agent from the bot login, commit trailers, and
 the branch name, and lists the evidence in `agent_evidence` (see
 [agent attribution](gate-ci.md#agent-attribution-in-ci)). A change without evidence counts as `unknown`. The gate
 never labels a change as written by a person.
@@ -132,9 +132,8 @@ agentic report records --since 2026-11-01 --newest 2
 
 | Host | Records |
 |---|---:|
-| `claude` | 2 |
-| `copilot` | 1 |
-| `unknown` | 1 |
+| `unknown` | 3 |
+| `claude` | 1 |
 
 ## By agent
 

@@ -3,6 +3,7 @@
 //! (schema: docs/gate-ci.md) and prints totals and breakdowns. No network.
 
 use crate::ui;
+use chrono::NaiveDateTime;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ const TOP_FINDINGS: usize = 10;
 pub struct Options {
     pub paths: Vec<PathBuf>,
     pub json: bool,
-    pub since: Option<String>,
+    pub since: Option<NaiveDateTime>,
     pub newest: usize,
 }
 
@@ -87,8 +88,8 @@ fn count(map: &mut BTreeMap<String, usize>, key: Option<String>, unknown: &str) 
 }
 
 impl Report {
-    /// Add one record. `since` is a date or datetime prefix; older records are filtered out.
-    pub fn add(&mut self, v: &Value, since: Option<&str>) {
+    /// Add one record. Records older than `since` are filtered out.
+    pub fn add(&mut self, v: &Value, since: Option<&NaiveDateTime>) {
         // The same record can come from last.json and history.jsonl: count it once.
         if let Some(id) = str_of(v, "record_id") {
             if !self.seen.insert(id) {
@@ -98,7 +99,7 @@ impl Report {
         }
         let time = record_time(v);
         if let Some(since) = since {
-            if time.is_empty() || time.as_str() < since {
+            if time.is_empty() || time_before(&time, since) {
                 self.filtered += 1;
                 return;
             }
@@ -304,19 +305,30 @@ fn collect_files(path: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Accept `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM[:SS][Z]`; compare as text against record times.
-fn parse_since(s: &str) -> Result<String, String> {
-    let t = s.trim_end_matches('Z');
-    let ok = chrono::NaiveDate::parse_from_str(t, "%Y-%m-%d").is_ok()
-        || chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%dT%H:%M:%S").is_ok()
-        || chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%dT%H:%M").is_ok();
-    if ok {
-        Ok(t.to_string())
-    } else {
-        Err(format!(
-            "bad --since value `{s}`: use YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS"
-        ))
+const TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
+
+/// Parse a record time (`time_utc` or the older local `time`); None when it is not a datetime.
+fn parse_time(t: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(t.trim_end_matches('Z'), TIME_FORMAT).ok()
+}
+
+/// Compare as datetimes. A time that does not parse falls back to a text comparison.
+fn time_before(time: &str, since: &NaiveDateTime) -> bool {
+    match parse_time(time) {
+        Some(t) => t < *since,
+        None => time < since.format(TIME_FORMAT).to_string().as_str(),
     }
+}
+
+/// Accept a date (`2026-11-05`, `2026-1-5`) or `YYYY-MM-DDTHH:MM[:SS][Z]`.
+fn parse_since(s: &str) -> Result<NaiveDateTime, String> {
+    let t = s.trim_end_matches('Z');
+    chrono::NaiveDate::parse_from_str(t, "%Y-%m-%d")
+        .ok()
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .or_else(|| NaiveDateTime::parse_from_str(t, TIME_FORMAT).ok())
+        .or_else(|| NaiveDateTime::parse_from_str(t, "%Y-%m-%dT%H:%M").ok())
+        .ok_or_else(|| format!("bad --since value `{s}`: use YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS"))
 }
 
 pub fn parse_args(rest: &[String]) -> Result<Options, String> {
@@ -415,7 +427,7 @@ pub fn build(o: &Options, warn: &mut dyn FnMut(&str)) -> std::io::Result<Report>
                 warn(&format!("skip {label}: {why}"));
                 report.skipped += 1;
             } else {
-                report.add(&v, o.since.as_deref());
+                report.add(&v, o.since.as_ref());
             }
         }
     }
@@ -510,9 +522,31 @@ mod tests {
         let mut legacy = rec("checks_passed", true, json!({}));
         legacy.as_object_mut().unwrap().remove("time_utc");
         legacy["time"] = json!("2026-11-05T09:00:00");
-        r.add(&old, Some("2026-11-01"));
-        r.add(&legacy, Some("2026-11-01"));
+        let since = parse_since("2026-11-01").unwrap();
+        r.add(&old, Some(&since));
+        r.add(&legacy, Some(&since));
         assert_eq!((r.records, r.filtered), (1, 1));
+    }
+
+    #[test]
+    fn since_accepts_unpadded_dates_and_compares_datetimes() {
+        let since = parse_since("2026-1-5").unwrap();
+        assert_eq!(since, parse_since("2026-01-05T00:00:00Z").unwrap());
+        assert!(!time_before("2026-01-05T00:00:00Z", &since));
+        assert!(time_before("2026-01-04T23:59:59Z", &since));
+        let noon = parse_since("2026-01-05T12:00").unwrap();
+        assert!(time_before("2026-01-05T11:59:59Z", &noon));
+        assert!(time_before("2025-12-31", &since));
+        let mut r = Report::default();
+        r.add(
+            &rec(
+                "checks_passed",
+                true,
+                json!({"time_utc": "2026-01-05T10:00:00Z"}),
+            ),
+            Some(&since),
+        );
+        assert_eq!(r.records, 1);
     }
 
     #[test]
@@ -546,6 +580,7 @@ mod tests {
         assert!(o.json);
         assert_eq!(o.newest, 3);
         assert_eq!(o.paths, vec![PathBuf::from("dir")]);
+        assert!(o.since.is_some());
         assert_eq!(
             parse_args(&[]).unwrap().paths,
             vec![PathBuf::from(DEFAULT_DIR)]
