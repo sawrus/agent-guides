@@ -1,0 +1,12 @@
+{
+  "name": "agentic",
+  "description": "Agentic quality gate and guardrails for Claude Code",
+  "owner": { "name": "Evgeny Isaev" },
+  "plugins": [
+    {
+      "name": "agentic-gate",
+      "source": "./plugins/agentic-gate",
+      "description": "Stop gate that runs project checks, PreToolUse guard for secrets and risky commands, stale-checkout notice. Gate and guardrails only."
+    }
+  ]
+}

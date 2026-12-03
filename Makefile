@@ -172,6 +172,7 @@ lint:
 	$(CARGO) clippy --all-targets -- -D warnings
 	$(MAKE) check-version-sync
 	$(MAKE) lint-content
+	$(MAKE) check-plugin
 	$(MAKE) context-budget CONTEXT_BUDGET_MAX=4000
 
 fmt:
@@ -184,7 +185,7 @@ clean:
 # --- Content tooling (areas/docs payload, unchanged from the bash era) ---
 
 lint-content:
-	PYTHONPYCACHEPREFIX=/tmp/agentic-pycache-check python3 -m py_compile extensions/codex/hooks/gate/gate.py scripts/context_budget.py scripts/check_artifacts.py scripts/check_docs_coverage.py scripts/bench_sdlc.py scripts/build_docs_catalog.py scripts/lint_prompts.py scripts/lint_review_pipeline.py scripts/assess_area_quality.py \
+	PYTHONPYCACHEPREFIX=/tmp/agentic-pycache-check python3 -m py_compile extensions/codex/hooks/gate/gate.py scripts/check_plugin.py scripts/context_budget.py scripts/check_artifacts.py scripts/check_docs_coverage.py scripts/bench_sdlc.py scripts/build_docs_catalog.py scripts/lint_prompts.py scripts/lint_review_pipeline.py scripts/assess_area_quality.py \
 		tools/repo-scan/repo_scan.py tools/repo-scan/reposcan/*.py
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/lint_prompts.py --strict
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/lint_review_pipeline.py
@@ -215,3 +216,12 @@ assess-areas:
 SDK_DIR ?= /tmp/agentic-jev-sdk
 test-jev-sdk:
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_jev_sdk.py --sdk-dir $(SDK_DIR)
+
+# --- Claude Code plugin (docs/claude-code/plugin.md) ---
+
+plugin-sync:
+	cp extensions/codex/hooks/gate/gate.py plugins/agentic-gate/hooks/gate.py
+	python3 scripts/check_plugin.py --write-version
+
+check-plugin:
+	@python3 scripts/check_plugin.py

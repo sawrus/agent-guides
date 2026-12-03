@@ -8,12 +8,14 @@ covers:
   - Cargo.toml
   - package.json
   - Makefile
+  - plugins/agentic-gate/.claude-plugin/plugin.json
 ---
 
 # Release policy
 
 agentic uses [semantic versioning](https://semver.org): `MAJOR.MINOR.PATCH`. The version lives in `Cargo.toml`
-and `package.json`. Both must match (`make check-version-sync`).
+and `package.json`. Both must match (`make check-version-sync`). The Claude Code plugin version in
+`plugins/agentic-gate/.claude-plugin/plugin.json` follows it (`make check-plugin`).
 
 Every PR bumps the version. `CHANGELOG.md` has no `## Unreleased` section. Not every version gets a tag: see
 Release batching.
@@ -47,7 +49,8 @@ MAJOR.
 
 ## Release steps
 
-1. In the PR: set the version in `Cargo.toml` and `package.json`, refresh `Cargo.lock` (`cargo build`), and add
+1. In the PR: set the version in `Cargo.toml` and `package.json`, refresh `Cargo.lock` (`cargo build`), run `make plugin-sync` (sets the Claude Code plugin version and copies
+   the gate runtime; `make check-plugin` fails otherwise), and add
    the `## vX.Y.Z` section to `CHANGELOG.md`.
 2. Run `make test` and `make lint`. All must pass.
 3. Open the PR. CI must pass on Linux, macOS, and Windows.

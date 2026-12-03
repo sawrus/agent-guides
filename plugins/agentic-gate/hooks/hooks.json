@@ -1,0 +1,42 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(command -v python3 || command -v python || echo python3)\" \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" --host claude --event stop --project-dir \"${CLAUDE_PROJECT_DIR:-.}\"",
+            "timeout": 900,
+            "statusMessage": "Agentic gate"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(command -v python3 || command -v python || echo python3)\" \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" --host claude --event start --project-dir \"${CLAUDE_PROJECT_DIR:-.}\"",
+            "timeout": 10,
+            "statusMessage": "Agentic gate"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(command -v python3 || command -v python || echo python3)\" \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" --host claude --event guard --project-dir \"${CLAUDE_PROJECT_DIR:-.}\"",
+            "timeout": 10,
+            "statusMessage": "Agentic gate"
+          }
+        ]
+      }
+    ]
+  }
+}
