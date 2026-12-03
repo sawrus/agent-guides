@@ -21,7 +21,9 @@ the Claude GitHub Action) and from people. CI mode runs the same gate on a pull 
 
 1. Finds the base ref and computes the merge base of the base ref and `HEAD`.
 2. Takes the changed files of the diff from the merge base to `HEAD` (committed changes only; a rename counts as a
-   delete and an add; `.agentic/`, `.git/`, `.reviews/` paths are ignored).
+   delete and an add; `.agentic/`, `.git/`, `.reviews/` paths are ignored). When the project is a subdirectory of
+   the repository (`--project-dir`, `working-directory`), the diff holds only the files in that directory, and all
+   paths in the record are relative to it.
 3. Checks the diff for secrets (see [Secret checks](#secret-checks)).
 4. Runs the check commands when the diff has changes.
 5. Applies the CHANGELOG rule: when source files changed and `CHANGELOG.md` exists, the diff must add a non-empty
@@ -52,6 +54,11 @@ Base ref from the environment:
 |---|---|---|
 | GitHub Actions | `GITHUB_ACTIONS=true` | `origin/$GITHUB_BASE_REF` (pull request events) |
 | GitLab CI | `GITLAB_CI=true` | `$CI_MERGE_REQUEST_DIFF_BASE_SHA`, then `origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME` |
+
+Other events, such as GitHub `push` or `workflow_dispatch` runs and GitLab branch pipelines, have no target
+branch. There the gate falls back to `origin/HEAD`, which is usually the same commit as `HEAD` on the default
+branch. Give an explicit base for those runs: `--base`, or the action input `base:` (for example
+`base: ${{ github.event.before }}` on `push`).
 
 When `GITHUB_STEP_SUMMARY` is set, the command also appends the markdown summary to the job summary. The check
 commands get the merge base sha in `AGENTIC_GATE_BASE`, for example for `make check-docs-coverage
@@ -175,6 +182,9 @@ agentic-gate:
 | `AGENTIC_INSTALL_URL` | the install script on `main` | URL of the install script. Pin it to a tag, or point it to a mirror. |
 | `GIT_DEPTH` | `0` | Full history, for the merge base. |
 
+The job uses `CI_MERGE_REQUEST_DIFF_BASE_SHA` as the base. It fetches the target branch only when that commit is
+missing, and a failed fetch (for example in a fork pipeline) does not fail the job.
+
 The default image is `python:3.12` (it has `bash`, `curl`, `git`, `make`, and Python). Set `image:` to an image
 with the project toolchain, plus `git`, `curl` or `wget`, `bash`, and `python3`. The job uses the `test` stage.
 
@@ -218,7 +228,7 @@ removes a key, or changes its meaning, needs a new `schema_version`.
 | `provider` | string or null | `github`, `gitlab`, or `null` (another CI or a local run). |
 | `base_ref` | string | The base ref that the gate used, for example `origin/main`. |
 | `base_sha` | string | Merge base of `base_ref` and `HEAD`. |
-| `head_sha` | string | Same as `head`. On GitHub `pull_request` events, this is the test merge commit. |
+| `head_sha` | string | Same as `head`. On GitHub `pull_request` events, `actions/checkout` checks out the test merge commit (`refs/pull/<n>/merge`), so this is that merge commit, not the head commit of the PR branch. |
 | `change_id` | integer or null | Pull request number (GitHub) or merge request IID (GitLab). |
 | `target_branch` | string or null | `GITHUB_BASE_REF` or `CI_MERGE_REQUEST_TARGET_BRANCH_NAME`. |
 | `repository` | string or null | `GITHUB_REPOSITORY` or `CI_PROJECT_PATH`. |

@@ -289,7 +289,6 @@ DOCS_NOT_CODE = ('.github/**', '.gitlab-ci.yml', '.gitlab/**', '.circleci/**', '
            'azure-pipelines.yml', '.buildkite/**', 'CHANGELOG.md')
 DOCS_FRONT = re.compile(r'\A---\n(.*?)\n---[ \t]*(?:\n|\Z)', re.S)
 DOCS_TRAILER = 'Docs-Not-Needed'
-HUNK = re.compile(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@')
 REASON_ORDER = ('secret_added', 'checks_failed', 'changelog_missing', 'docs_missing')
 EXIT_ACCEPTED, EXIT_NOT_ACCEPTED, EXIT_ERROR = 0, 1, 2
 
@@ -321,12 +320,12 @@ def glob_match(path, globs):
 
 
 def git_out(project, *args):
+    """Git output as text; bytes are decoded without newline translation, so a `\\r` in a diff line stays there."""
     try:
-        result = subprocess.run(['git', '-C', str(project), *args], capture_output=True, text=True, timeout=120,
-                                encoding='utf-8', errors='replace')
+        result = subprocess.run(['git', '-C', str(project), *args], capture_output=True, timeout=120)
     except (OSError, subprocess.SubprocessError):
         return None
-    return result.stdout if result.returncode == 0 else None
+    return result.stdout.decode('utf-8', 'replace') if result.returncode == 0 else None
 
 
 def env_int(value):
@@ -380,9 +379,15 @@ def resolve_base(project, base, context):
     raise GateError(f'base ref not found (tried: {", ".join(candidates)}); fetch it or pass --base <ref>')
 
 
+# `--relative`: paths relative to the project directory, and only changes inside it (a project in a subdirectory).
+DIFF = ('-c', 'core.quotePath=false', 'diff', '--relative', '--no-renames', '--no-color', '--no-ext-diff')
+HUNK = re.compile(r'^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@')
+C_ESCAPES = {'a': 7, 'b': 8, 't': 9, 'n': 10, 'v': 11, 'f': 12, 'r': 13, '"': 34, '\\': 92}
+
+
 def diff_files(project, merge_base):
     """[(status letter, path)] from the merge base to HEAD; a rename counts as a delete and an add."""
-    out = git_out(project, 'diff', '--name-status', '-z', '--no-renames', merge_base, 'HEAD')
+    out = git_out(project, *DIFF, '--name-status', '-z', merge_base, 'HEAD')
     if out is None:
         raise GateError('git diff failed')
     parts = out.split('\0')
@@ -390,19 +395,52 @@ def diff_files(project, merge_base):
     return [(s, f) for s, f in files if not f.startswith(RUNTIME_DIRS)]
 
 
+def unquote_path(text):
+    """A path of a `+++` header: git C-quotes names with special characters and adds a tab after names with spaces."""
+    text = text.rstrip('\t')
+    if not (len(text) > 1 and text[0] == text[-1] == '"'):
+        return text
+    data, i, body = bytearray(), 0, text[1:-1]
+    while i < len(body):
+        if body[i] == '\\' and i + 1 < len(body):
+            if body[i + 1:i + 4].isdigit() and len(body[i + 1:i + 4]) == 3:
+                data.append(int(body[i + 1:i + 4], 8) & 0xFF)
+                i += 4
+                continue
+            data.append(C_ESCAPES.get(body[i + 1], ord(body[i + 1])))
+            i += 2
+            continue
+        data += body[i].encode('utf-8')
+        i += 1
+    return data.decode('utf-8', 'replace')
+
+
 def added_lines(project, merge_base):
-    """{path: [(line number, text)]} of the lines that the diff adds; binary files have none."""
-    out = git_out(project, 'diff', '-U0', '--no-renames', '--no-color', '--no-ext-diff', merge_base, 'HEAD') or ''
-    result, path, number = {}, None, 0
-    for line in out.splitlines():
+    """{path: [(line number, text)]} of the lines that the diff adds; binary files have none.
+
+    Hunk line counts from `@@` mark where a hunk ends, so an added line that starts with `++ ` is not a header.
+    """
+    out = git_out(project, *DIFF, '-U0', '--src-prefix=a/', '--dst-prefix=b/', merge_base, 'HEAD') or ''
+    result, path, number, old_left, new_left = {}, None, 0, 0, 0
+    for line in out.split('\n'):
+        if old_left > 0 or new_left > 0:
+            if line.startswith('+'):
+                if path:
+                    result.setdefault(path, []).append((number, line[1:]))
+                number, new_left = number + 1, new_left - 1
+            elif line.startswith('-'):
+                old_left -= 1
+            elif not line.startswith('\\'):  # a context line (none with -U0), or the diff is malformed
+                old_left, new_left = old_left - 1, new_left - 1
+            continue
         if line.startswith('+++ '):
-            path = line[6:] if line.startswith('+++ b/') else None
+            name = unquote_path(line[4:])
+            path = name[2:] if name.startswith('b/') else None
         elif line.startswith('@@'):
             match = HUNK.match(line)
-            number = int(match.group(1)) if match else 0
-        elif line.startswith('+') and path:
-            result.setdefault(path, []).append((number, line[1:]))
-            number += 1
+            if match:
+                old_left = int(match.group(1) or 1)
+                number, new_left = int(match.group(2)), int(match.group(3) or 1)
     return result
 
 

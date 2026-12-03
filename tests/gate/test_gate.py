@@ -342,6 +342,56 @@ class CiGate(unittest.TestCase):
                                            'CI_MERGE_REQUEST_DIFF_BASE_SHA': '0' * 40, 'CI_MERGE_REQUEST_IID': '5'})
         self.assertEqual((record['ci']['base_ref'], record['ci']['change_id']), ('origin/main', 5))
 
+    def test_project_in_a_subdirectory(self):
+        root = branch(GREEN, changelog=False)
+        sub = root / 'svc'
+        commit(root, {'svc/Makefile': GREEN, 'svc/app.py': 'x = 1\n', 'svc/CHANGELOG.md': '# Changelog\n',
+                      'svc/.agent/gate.json': '{"docs_coverage": "block"}',
+                      'svc/docs/app.md': '---\ncovers:\n  - app.py\n---\n\n# App\n'})
+        subprocess.run(['git', 'checkout', '-q', '-b', 'sub-change'], cwd=root, check=True)
+        commit(root, {'svc/app.py': 'x = 2\n', 'svc/CHANGELOG.md': ENTRY, 'other.py': 'y = 1\n',
+                      'svc/docs/app.md': '---\ncovers:\n  - app.py\n---\n\n# App v2\n'})
+        record = self.record(sub, base='feature')
+        self.assertEqual((record['accepted'], record['reason_code']), (True, 'checks_passed'), record['findings'])
+        self.assertEqual(sorted(record['changed']), ['CHANGELOG.md', 'app.py', 'docs/app.md'])
+        commit(root, {'svc/lib.py': 'z = 1\n'})
+        record = self.record(sub, base='feature')
+        self.assertEqual([(f['code'], f['path']) for f in record['findings']], [('docs_missing', 'lib.py')])
+
+    def test_added_line_that_looks_like_a_file_header(self):
+        root = branch(GREEN)
+        token = 'gh' + 'p_' + 'a1B2' * 9
+        commit(root, {'notes.txt': f'++ looks like a header\nTOKEN={token}\n', 'CHANGELOG.md': ENTRY})
+        record = self.record(root)
+        self.assertEqual([(f['path'], f['line']) for f in record['findings']], [('notes.txt', 2)])
+
+    def test_carriage_return_inside_an_added_line(self):
+        root = branch(GREEN)
+        token = 'gh' + 'p_' + 'a1B2' * 9
+        commit(root, {'notes.txt': f'a\rb\nTOKEN={token}\n', 'CHANGELOG.md': ENTRY})
+        self.assertEqual([(f['path'], f['line']) for f in self.record(root)['findings']], [('notes.txt', 2)])
+
+    def test_non_ascii_and_space_paths(self):
+        root = branch(GREEN)
+        token = 'gh' + 'p_' + 'a1B2' * 9
+        commit(root, {'über.txt': f'TOKEN={token}\n', 'fix tures/a.txt': f'TOKEN={token}\n', 'CHANGELOG.md': ENTRY})
+        record = self.record(root)
+        self.assertEqual(sorted(f['path'] for f in record['findings']), ['fix tures/a.txt', 'über.txt'])
+        (root / '.agent').mkdir()
+        (root / '.agent/gate.json').write_text('{"ci": {"secret_ignore": ["fix tures/**"]}}')
+        self.assertEqual([f['path'] for f in self.record(root)['findings']], ['über.txt'])
+
+    def test_unquote_path(self):
+        self.assertEqual(gate.unquote_path('"b/\\303\\274ber \\"x\\".txt"'), 'b/über "x".txt')
+        self.assertEqual(gate.unquote_path('b/fix tures/a.txt\t'), 'b/fix tures/a.txt')
+
+    def test_gitlab_template_fetch_never_fails_the_job(self):
+        text = (Path(__file__).resolve().parents[2] / 'ci/gitlab/agentic-gate.yml').read_text()
+        block = text[text.index('git cat-file -e "${CI_MERGE_REQUEST_DIFF_BASE_SHA}'):]
+        fetch = block[:block.index('fi\n')]
+        self.assertIn('git fetch', fetch)
+        self.assertIn('|| true', fetch)
+
     def test_unknown_base_is_a_setup_error(self):
         root = branch(GREEN)
         with self.assertRaises(gate.GateError):

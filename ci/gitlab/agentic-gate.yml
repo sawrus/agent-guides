@@ -24,9 +24,14 @@ agentic-gate:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   before_script:
+    # The gate prefers CI_MERGE_REQUEST_DIFF_BASE_SHA. Fetch the target branch only when that commit is missing;
+    # a failed fetch (for example in a fork pipeline) does not fail the job, the gate reports a missing base.
     - >-
+      if [ -z "$CI_MERGE_REQUEST_DIFF_BASE_SHA" ]
+      || ! git cat-file -e "${CI_MERGE_REQUEST_DIFF_BASE_SHA}^{commit}" 2>/dev/null; then
       git fetch --quiet --no-tags origin
       "+refs/heads/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}:refs/remotes/origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+      || true; fi
     # The install script downloads the release binary and checks it against the release SHA256SUMS.
     - export AGENTIC_BIN_DIR="$HOME/.local/bin" PATH="$HOME/.local/bin:$PATH"
     - >-
