@@ -1,5 +1,12 @@
 # Changelog
 
+## v17.1.2
+
+- The release policy (`docs/release-policy.md`) now uses normal semantic versioning. MAJOR is only for a breaking
+  change. A new backward-compatible feature is MINOR. A fix, or a change that does not change what agentic does, is
+  PATCH. Releases are batched: at most one tag per day, and the release notes list every CHANGELOG section since the
+  last tag.
+
 ## v17.1.1
 
 - CI only; the binary is unchanged. A macOS build job waited 15 minutes for a runner and was cancelled ("The job was

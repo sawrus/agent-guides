@@ -12,20 +12,22 @@ covers:
 
 # Release policy
 
-agentic uses versions of the form `MAJOR.MINOR.PATCH`. The version lives in `Cargo.toml` and `package.json`.
-Both must match (`make check-version-sync`).
+agentic uses [semantic versioning](https://semver.org): `MAJOR.MINOR.PATCH`. The version lives in `Cargo.toml`
+and `package.json`. Both must match (`make check-version-sync`).
 
-Every change ships as its own version. `CHANGELOG.md` has no `## Unreleased` section.
+Every PR bumps the version. `CHANGELOG.md` has no `## Unreleased` section. Not every version gets a tag: see
+Release batching.
 
 ## Which number to bump
 
 | Bump | When | Examples |
 |---|---|---|
-| MAJOR | A new feature, or a change that breaks existing installs or habits. | A new command, profile kind, tool, or opt-in hook. A changed default, installed file layout, or `.agentic.json` format. A removed or renamed CLI flag or command. |
-| MINOR | A fix. | A broken hook path, a wrong default model id, a failing doctor check. |
-| PATCH | A change that does not change what agentic does: documentation, CI, tests, refactoring. | A doc error, a CI job fix. |
+| MAJOR | A change that breaks existing installs or habits. Users must act or migrate. | A removed or renamed CLI flag or command. A changed default. A changed installed file layout or `.agentic.json` format that needs a migration. |
+| MINOR | A new feature that is backward compatible. | A new command, flag, profile kind, tool, or opt-in hook. |
+| PATCH | A fix. Also a change that does not change what agentic does: documentation, CI, tests, refactoring. | A broken hook path, a wrong default model id, a failing doctor check. A doc error, a CI job fix. |
 
-If one PR mixes kinds, the largest kind wins: a feature with fixes is MAJOR.
+If one PR mixes kinds, the largest kind wins. A feature with fixes is MINOR. A feature with a breaking change is
+MAJOR.
 
 ## Rules
 
@@ -35,15 +37,25 @@ If one PR mixes kinds, the largest kind wins: a feature with fixes is MAJOR.
   the next free version again.
 - A breaking change adds a migration section to `UPGRADE.md`, and its CHANGELOG entry starts with `Breaking:`.
 
+## Release batching
+
+- Tag and publish at most one release per day.
+- When several PRs merged since the last tag, tag only the newest version.
+- The release notes contain all CHANGELOG sections since the last tag, newest first.
+- Untagged intermediate versions are normal. Their CHANGELOG sections still ship in the next tagged release notes.
+- If a release was already tagged today, tag the next batch on a later day.
+
 ## Release steps
 
 1. In the PR: set the version in `Cargo.toml` and `package.json`, refresh `Cargo.lock` (`cargo build`), and add
    the `## vX.Y.Z` section to `CHANGELOG.md`.
 2. Run `make test` and `make lint`. All must pass.
 3. Open the PR. CI must pass on Linux, macOS, and Windows.
-4. After the merge, tag the merge commit `vX.Y.Z` and push the tag. `release.yml` builds the binaries, creates
-   the GitHub release and starts `publish-npm.yml`, which publishes the npm package (it skips a version that is
-   already on npm), then calls `verify-release.yml` (see Release verification). Replace the generated release notes with the CHANGELOG section.
+4. After the merge, check the batching rules. If a tag is due, tag the merge commit of the newest version
+   `vX.Y.Z` and push the tag. `release.yml` builds the binaries, creates the GitHub release and starts
+   `publish-npm.yml`, which publishes the npm package (it skips a version that is already on npm), then calls
+   `verify-release.yml` (see Release verification). Replace the generated release notes with the CHANGELOG
+   sections since the previous tag.
 
 ## npm publishing
 
