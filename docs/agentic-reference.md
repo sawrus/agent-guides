@@ -393,7 +393,8 @@ project/.claude/                 ← with --agent-os claude
   ([VS Code hooks](https://code.visualstudio.com/docs/copilot/customization/hooks)), so one stop can call the gate
   twice. The gate runs one stop at a time per project (`.agentic/gate/stop.lock`). A second stop within 10 seconds of
   the last one, on the same tree, gets the same answer without new checks and without a new count. Only one stop
-  is reused in a row, so `max_blocks` still ends a loop. The Claude hook command uses `${CLAUDE_PROJECT_DIR:-.}`: when
+  is reused in a row, so `max_blocks` still ends a loop. A lock of a killed stop (its owner PID is gone) does not
+  delay the next stop, and a stop never waits more than 300 s for a live owner. The Claude hook command uses `${CLAUDE_PROJECT_DIR:-.}`: when
   Copilot does not set the variable, the hook runs from its own directory, the repository root. The Claude guard and
   start hooks may also run in VS Code Copilot; no real run checked their output there.
 

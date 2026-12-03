@@ -14,7 +14,8 @@
 - The gate runtime accepts `--host copilot` and reads the Copilot `sessionId`. VS Code Copilot also runs the
   `.claude/settings.json` hooks, so with Claude Code and Copilot one stop can reach the gate twice: stops now run one
   at a time per project, and a second stop within 10 seconds on the same tree reuses the last answer without new
-  checks or a new block count. The Claude gate hook command falls back to `.` when `CLAUDE_PROJECT_DIR` is unset.
+  checks or a new block count. The lock records its owner PID, so a killed stop does not delay the next one, and a
+  stop waits at most 300 s for a live owner. The Claude gate hook command falls back to `.` when `CLAUDE_PROJECT_DIR` is unset.
 - With OpenCode and Copilot selected, pack skills go only to the shared `.agents/skills`, as with Codex.
 - `scripts/context_budget.py` measures Copilot too.
 

@@ -45,6 +45,8 @@ CHECK_TIMEOUT = 600
 SCHEMA_VERSION = 1
 STOP_REUSE_SECONDS = float(os.environ.get('AGENTIC_GATE_STOP_REUSE_SECONDS') or 10)  # tests set 0
 STOP_LOCK_SECONDS = 960  # longer than the 900 s Stop hook timeout: an older lock is stale
+STOP_LOCK_WAIT_SECONDS = 300  # a live owner: wait this long, then run without the lock
+STOP_LOCK_UNREADABLE_SECONDS = 30  # a lock without a readable owner PID
 TAIL_LINES = 40
 KUBE_TOOLS = ('kubectl', 'helm', 'oc')
 KUBE_CONTEXT_FLAGS = ('--context', '--kube-context')
@@ -232,30 +234,93 @@ def tree_fingerprint(project, changed):
     return digest.hexdigest()
 
 
+def process_alive(pid):
+    """True while process `pid` runs. Windows: os.kill(pid, 0) would send CTRL_C_EVENT, so ask the kernel."""
+    if pid <= 0:
+        return False
+    if os.name == 'nt':
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return kernel.GetLastError() == 5  # ERROR_ACCESS_DENIED: it exists
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def lock_stale(path):
+    """A lock is stale when its owner process is gone, when it has no readable owner after
+    STOP_LOCK_UNREADABLE_SECONDS (a writer killed between create and write), or after STOP_LOCK_SECONDS."""
+    try:
+        age = time.time() - path.stat().st_mtime
+        text = path.read_text()
+    except OSError:
+        return False
+    if age > STOP_LOCK_SECONDS:
+        return True
+    try:
+        pid = int(json.loads(text)['pid'])
+    except (ValueError, KeyError, TypeError):
+        return age > STOP_LOCK_UNREADABLE_SECONDS
+    return not process_alive(pid)
+
+
 def stop_lock(project):
-    """Serialize stops of one project; a parallel duplicate waits and then reuses the result."""
+    """Serialize stops of one project; a parallel duplicate waits and then reuses the result. A lock of a killed
+    stop is taken at once. While a live owner holds the lock, wait at most STOP_LOCK_WAIT_SECONDS, then go on
+    without the lock, so the hook never outlives the host timeout because of the lock. Returns (path, token)."""
     path = project / '.agentic/gate/stop.lock'
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError:
         return None
-    deadline = time.time() + STOP_LOCK_SECONDS
+    token = json.dumps({'pid': os.getpid(), 'started': time.time()})
+    deadline = time.time() + STOP_LOCK_WAIT_SECONDS
     while True:
         try:
-            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-            return path
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
-            try:
-                if time.time() - path.stat().st_mtime > STOP_LOCK_SECONDS:
+            if lock_stale(path):
+                try:
                     path.unlink()
-                    continue
-            except OSError:
+                except OSError:
+                    pass
                 continue
             if time.time() > deadline:
                 return None
             time.sleep(0.2)
+            continue
         except OSError:
             return None
+        try:
+            os.write(fd, token.encode())
+        finally:
+            os.close(fd)
+        return path, token
+
+
+def release_lock(lock):
+    """Remove the lock only while it is still ours (a waiter may have taken over a stale one)."""
+    if not lock:
+        return
+    path, token = lock
+    try:
+        if path.read_text() == token:
+            path.unlink()
+    except OSError:
+        pass
 
 
 def stop(project, payload, host=None):
@@ -276,11 +341,7 @@ def stop(project, payload, host=None):
         save(project, 'state.json', state)
         return result
     finally:
-        if lock:
-            try:
-                lock.unlink()
-            except OSError:
-                pass
+        release_lock(lock)
 
 
 def stop_once(project, payload, host=None):

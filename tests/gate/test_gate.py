@@ -484,15 +484,63 @@ class DuplicateStop(unittest.TestCase):
         state = json.loads((root / '.agentic/gate/state.json').read_text())
         self.assertEqual(state['s']['blocks'], 2)
 
-    def test_stale_lock_is_removed(self):
-        root = project(GREEN, changelog=False)
+    def lock(self, root, text, age=0):
         lock = root / '.agentic/gate/stop.lock'
         lock.parent.mkdir(parents=True, exist_ok=True)
-        lock.write_text('')
-        old = time.time() - gate.STOP_LOCK_SECONDS - 5
-        os.utime(lock, (old, old))
-        self.assertEqual(gate.stop(root, {'session_id': 's'}), {})  # a stale lock does not block the stop
+        lock.write_text(text)
+        if age:
+            old = time.time() - age
+            os.utime(lock, (old, old))
+        return lock
+
+    def timed_stop(self, root):
+        started = time.monotonic()
+        self.assertEqual(gate.stop(root, {'session_id': 's'}), {})
+        return time.monotonic() - started
+
+    def test_lock_of_a_killed_stop_is_taken_at_once(self):
+        root = project(GREEN, changelog=False)
+        dead = subprocess.Popen(['python3', '-c', 'pass'])
+        dead.wait()
+        lock = self.lock(root, json.dumps({'pid': dead.pid, 'started': time.time()}))
+        self.assertLess(self.timed_stop(root), 5)
         self.assertFalse(lock.exists())
+
+    def test_live_owner_lock_waits_then_runs_without_it(self):
+        root = project(GREEN, changelog=False)
+        owner = json.dumps({'pid': os.getpid(), 'started': time.time()})
+        lock = self.lock(root, owner)
+        wait = gate.STOP_LOCK_WAIT_SECONDS
+        gate.STOP_LOCK_WAIT_SECONDS = 0.6
+        try:
+            self.assertGreaterEqual(self.timed_stop(root), 0.6)
+        finally:
+            gate.STOP_LOCK_WAIT_SECONDS = wait
+        self.assertEqual(lock.read_text(), owner)  # the owner's lock stays
+
+    def test_unreadable_lock_is_stale_only_after_a_short_bound(self):
+        root = project(GREEN, changelog=False)
+        lock = self.lock(root, '', age=gate.STOP_LOCK_UNREADABLE_SECONDS + 5)
+        self.assertLess(self.timed_stop(root), 5)
+        self.assertFalse(lock.exists())
+        self.assertFalse(gate.lock_stale(self.lock(root, '')))
+        self.assertTrue(gate.lock_stale(self.lock(root, '{"pid": 1}', age=gate.STOP_LOCK_SECONDS + 5)))
+
+    def test_lock_and_gate_state_do_not_change_the_fingerprint(self):
+        root = project(GREEN, changelog=False)
+        (root / 'app.py').write_text('x = 2\n')
+        before = gate.tree_fingerprint(root, gate.changed_files(root))
+        self.lock(root, json.dumps({'pid': os.getpid()}))
+        gate.save(root, 'last.json', {})
+        self.assertEqual(gate.changed_files(root), ['app.py'])
+        self.assertEqual(gate.tree_fingerprint(root, gate.changed_files(root)), before)
+
+    def test_process_alive(self):
+        self.assertTrue(gate.process_alive(os.getpid()))
+        dead = subprocess.Popen(['python3', '-c', 'pass'])
+        dead.wait()
+        self.assertFalse(gate.process_alive(dead.pid))
+        self.assertFalse(gate.process_alive(0))
 
 
 class Guard(unittest.TestCase):

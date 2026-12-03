@@ -69,7 +69,10 @@ deterministic checks.
   every Copilot pull request. The gate runs only where the hook file is committed. One stop that reaches the gate
   twice (VS Code Copilot also runs the `.claude/settings.json` hooks) is checked once: stops run one at a time
   (`.agentic/gate/stop.lock`), and a second stop within 10 s on the same tree reuses the last answer without a new
-  count, at most once in a row.
+  count, at most once in a row. The lock holds the owner PID: a lock of a killed stop is taken at once, a lock
+  without a readable PID after 30 s. While a live owner holds it, a stop waits at most 300 s and then runs without
+  the lock. The installer adds `.agentic*/` to the ignore file, and the gate skips `.agentic/` in the changed files,
+  so the lock never changes the tree.
 - Stop: no changed files → no checks. Changed files → run the commands from `.agent/gate.json`
   (`{"commands": [...], "changelog": true, "max_blocks": 3}`), or by default `make test` and `make lint` when
   those targets exist. A failure returns `{"decision": "block", "reason": <command + last 40 lines>}`, so the
