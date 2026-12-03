@@ -1,5 +1,14 @@
 # Changelog
 
+## v17.1.3
+
+- Docs only; the binary is unchanged. The README now makes one point: a quality gate and guardrails for teams that
+  use several coding agents. It shows three values (one "done" for every agent, guardrails, one shared rule set with
+  company rules), a quick start, the host table, and one honest result (devops T11: plain 0/3, lean 3/3, 3 runs
+  each). JEV, MCP, Telegram, plain answers, the role team, skill packs, and smart upgrade moved into a short
+  "Options" list with links. The README has 4 badges and no scorecard image. No docs page lost content: each
+  option already has its own page.
+
 ## v17.1.2
 
 - The release policy (`docs/release-policy.md`) now uses normal semantic versioning. MAJOR is only for a breaking
