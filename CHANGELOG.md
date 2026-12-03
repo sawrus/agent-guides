@@ -8,7 +8,8 @@
   When a project has both the plugin and `agentic install`, the gate runs its checks once (a test covers it).
   `plugins/agentic-gate/hooks/gate.py` is a copy of the gate runtime: `make plugin-sync` refreshes it and the
   plugin version, `make check-plugin` (part of `make lint`) fails when they drift. New root directory
-  `.claude-plugin/` holds the marketplace manifest. See `docs/claude-code/plugin.md`.
+  `.claude-plugin/` holds the marketplace manifest. The hook commands pick `python3` or `python` once, so the
+  plugin also works in Git Bash on Windows. See `docs/claude-code/plugin.md`.
 
 ## v17.4.0
 

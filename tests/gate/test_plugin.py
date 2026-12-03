@@ -49,6 +49,10 @@ class Manifests(unittest.TestCase):
             (command,) = commands[event]
             self.assertIn(f'--event {name}', command)
             self.assertIn('"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py"', command)
+            # One interpreter is picked, never `python3 ... || python ...`: that would rerun a gate that blocks.
+            self.assertTrue(command.startswith('"$(command -v python3 || command -v python || echo python3)" '))
+            self.assertEqual(command.count('gate.py'), 1)
+            self.assertNotIn(') || ', command)
             self.assertTrue(command.endswith('--project-dir "${CLAUDE_PROJECT_DIR:-.}"'))
             relative = re.search(r'\$\{CLAUDE_PLUGIN_ROOT\}/([^"]+)', command).group(1)
             self.assertTrue((PLUGIN / relative).is_file(), relative)

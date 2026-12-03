@@ -20,8 +20,14 @@ Run these commands inside Claude Code:
 ```
 
 The shell form also works: `claude plugin marketplace add sawrus/agent-guides`, then
-`claude plugin install agentic-gate@agentic`. Python 3 must be on `PATH` as `python3` (the gate uses only the
-standard library).
+`claude plugin install agentic-gate@agentic`. On Claude Code 2.1.275 or later, one step also works:
+`/plugin install agentic-gate --marketplace sawrus/agent-guides`.
+
+Python 3 must be on `PATH` (the gate uses only the standard library). The hook commands pick the interpreter with
+`"$(command -v python3 || command -v python || echo python3)"`. On Windows, Claude Code runs hooks in Git Bash,
+where often only `python` exists. The command picks one interpreter and runs the gate once. A plain
+`python3 ... || python ...` would run the gate twice when it exits non-zero. `agentic install` writes `python` on
+Windows and `python3` elsewhere (`src/hookmerge.rs`).
 
 ## What it does
 
