@@ -13,10 +13,11 @@ static ROOT_MEMORY_MD: &str = include_str!("../MEMORY.md");
 static ROOT_REVIEW_PIPELINE_MD: &str = include_str!("../REVIEW_PIPELINE.md");
 static ROOT_CHANGELOG_MD: &str = include_str!("../CHANGELOG.md");
 
-pub const STATIC_AGENT_OS: [&str; 6] = [
+pub const STATIC_AGENT_OS: [&str; 7] = [
     "opencode",
     "codex",
     "claude",
+    "copilot",
     "antigravity",
     "cursor",
     "kilocode",

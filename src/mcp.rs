@@ -301,6 +301,15 @@ pub fn migrate_opencode_legacy_servers(data: &mut Map<String, Value>) {
     }
 }
 
+/// Claude Code and GitHub Copilot (CLI and the VS Code Copilot harness) both read the project-root
+/// `.mcp.json` with `mcpServers`. Source ref of the one write, `None` when neither host is selected.
+fn shared_mcp_json_source(app: &App, kind: &str) -> Option<String> {
+    ["claude", "copilot"]
+        .into_iter()
+        .find(|host| app.selected_agent_os_contains(host))
+        .map(|host| format!("generated:{kind}-{host}-config"))
+}
+
 /// JSON MCP config writer for opencode/generic/gemini platforms.
 pub fn write_selected_mcp_json_config(
     app: &mut App,
@@ -508,11 +517,11 @@ pub fn configure_selected_mcps_if_needed(app: &mut App) -> crate::Result<()> {
     if app.selected_agent_os_contains("codex") {
         write_selected_mcp_codex_config(app, &generic)?;
     }
-    if app.selected_agent_os_contains("claude") {
+    if let Some(source_ref) = shared_mcp_json_source(app, "mcp") {
         write_selected_mcp_json_config(
             app,
             &project.join(".mcp.json"),
-            "generated:mcp-claude-config",
+            &source_ref,
             "generic",
             &generic,
         )?;
@@ -677,6 +686,7 @@ pub fn configure_context7_if_needed(app: &mut App) -> crate::Result<()> {
         "opencode",
         "codex",
         "claude",
+        "copilot",
         "cursor",
         "gemini",
         "kilocode",
@@ -739,13 +749,8 @@ pub fn configure_context7_if_needed(app: &mut App) -> crate::Result<()> {
     if app.selected_agent_os_contains("codex") {
         write_context7_codex_config(app)?;
     }
-    if app.selected_agent_os_contains("claude") {
-        write_context7_generic_config(
-            app,
-            &project.join(".mcp.json"),
-            "generated:context7-claude-config",
-            "claude",
-        )?;
+    if let Some(source_ref) = shared_mcp_json_source(app, "context7") {
+        write_context7_generic_config(app, &project.join(".mcp.json"), &source_ref, "claude")?;
     }
     if app.selected_agent_os_contains("cursor") {
         write_context7_generic_config(
@@ -941,6 +946,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cursor["mcpServers"]["context7"]["url"], json!(CONTEXT7_URL));
+    }
+
+    #[test]
+    fn copilot_shares_the_root_mcp_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = test_app(tmp.path());
+        app.selected_agent_os = vec!["copilot".to_string()];
+        app.enable_context7_env = Some("y".to_string());
+        app.interactive_override = Some(false);
+        configure_context7_if_needed(&mut app).unwrap();
+        let data: Value =
+            serde_json::from_str(&std::fs::read_to_string(tmp.path().join(".mcp.json")).unwrap())
+                .unwrap();
+        assert_eq!(data["mcpServers"]["context7"]["type"], json!("http"));
+        assert_eq!(data["mcpServers"]["context7"]["url"], json!(CONTEXT7_URL));
+        assert_eq!(
+            app.managed_records[0].source,
+            "generated:context7-copilot-config"
+        );
+        app.selected_agent_os = vec!["copilot".to_string(), "claude".to_string()];
+        assert_eq!(
+            shared_mcp_json_source(&app, "mcp").as_deref(),
+            Some("generated:mcp-claude-config")
+        );
     }
 
     #[test]

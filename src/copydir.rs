@@ -31,8 +31,9 @@ pub fn copy_dir_contents(
     let is_opencode_ext =
         src_rel.ends_with("extensions/opencode") || src_rel == "extensions/opencode";
 
+    let copilot_rules = dest_root.ends_with(crate::agentsmd::COPILOT_RULES);
     for (rel, mut content) in app.kb.walk_files(src_rel) {
-        if autoloads_every_rule(dest_root) && is_manual_rule(&content) {
+        if (autoloads_every_rule(dest_root) || copilot_rules) && is_manual_rule(&content) {
             continue;
         }
         if crate::company::pack_rule_id(src_rel, &rel)
@@ -114,7 +115,26 @@ pub fn copy_dir_contents(
                 );
             }
         }
-        let target = dest_root.join(&rel);
+        if src_rel == "extensions/copilot"
+            && rel == "copilot-instructions.md"
+            && crate::agentsmd::keep_mode(app)
+        {
+            content = content.replace(
+                "`AGENTS.md` at the repository root",
+                &format!("`{}`", crate::agentsmd::KEEP_OUTPUT),
+            );
+        }
+        let mut dest_rel = rel.clone();
+        if copilot_rules {
+            content = copilot_instruction(&content);
+            if let Some(stem) = rel.strip_suffix(".md") {
+                dest_rel = format!("{stem}.instructions.md");
+            }
+        }
+        let target = dest_root.join(&dest_rel);
+        if (copilot_rules || src_rel == "extensions/copilot") && keeps_user_file(app, &target) {
+            continue;
+        }
         let project_rel = app.project_rel_path(&target);
         let source_ref = format!("{src_rel}/{rel}");
 
@@ -153,6 +173,77 @@ fn autoloads_every_rule(dest_root: &Path) -> bool {
     dest_root.ends_with(".claude/rules")
 }
 
+/// Many repositories already have `.github/copilot-instructions.md` or their own Copilot files. Before the
+/// first manifest exists, a file there without the agentic marker belongs to the user; later runs follow
+/// the manifest rules.
+fn keeps_user_file(app: &mut App, target: &Path) -> bool {
+    if app.upgrade_mode || app.project_manifest_path().is_file() {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(target) else {
+        return false;
+    };
+    if crate::project_inventory::recognized(&text) {
+        return false;
+    }
+    let rel = app.project_rel_path(target);
+    ui::warn(
+        app,
+        &format!("Kept the existing user file {rel}; agentic does not overwrite it"),
+    );
+    app.record_skipped(&rel);
+    true
+}
+
+/// A pack rule as a Copilot path-specific instruction: the `paths:` list becomes one comma-separated
+/// `applyTo` glob string (docs.github.com, "Adding repository custom instructions"). A rule without
+/// `paths:` applies to every file.
+fn copilot_instruction(content: &str) -> String {
+    let content = content.replace("\r\n", "\n");
+    let Some((meta, body)) = content
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+    else {
+        return format!("---\napplyTo: \"**\"\n---\n\n{content}");
+    };
+    let mut kept: Vec<&str> = Vec::new();
+    let mut globs: Vec<String> = Vec::new();
+    let mut in_paths = false;
+    for line in meta.lines() {
+        if line.trim_end() == "paths:" {
+            in_paths = true;
+            continue;
+        }
+        if in_paths {
+            if let Some(item) = line
+                .trim_start()
+                .strip_prefix("- ")
+                .filter(|_| line.starts_with([' ', '\t']))
+            {
+                globs.push(
+                    item.trim()
+                        .trim_matches(|c| c == '"' || c == '\'')
+                        .to_string(),
+                );
+                continue;
+            }
+            in_paths = false;
+        }
+        if line.starts_with("trigger:") {
+            continue;
+        }
+        kept.push(line);
+    }
+    let apply_to = if globs.is_empty() {
+        "**".to_string()
+    } else {
+        globs.join(",")
+    };
+    let apply_line = format!("applyTo: \"{apply_to}\"");
+    kept.push(&apply_line);
+    format!("---\n{}\n---\n{body}", kept.join("\n"))
+}
+
 fn is_manual_rule(content: &str) -> bool {
     let content = content.replace("\r\n", "\n");
     let front = content
@@ -188,6 +279,26 @@ mod tests {
         assert!(!is_manual_rule(
             "---\ntrigger: glob\npaths:\n  - \"Makefile\"\n---\n"
         ));
+    }
+
+    #[test]
+    fn copilot_rules_become_path_specific_instructions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = test_app(tmp.path());
+        let dest = tmp.path().join(".github/instructions");
+        copy_dir_contents(&mut app, "areas/software/general/rules", &dest, false).unwrap();
+        let text = std::fs::read_to_string(dest.join("makefile-guide.instructions.md")).unwrap();
+        assert!(text.contains("applyTo: \"Makefile,**/Makefile,**/*.mk\"\n"));
+        assert!(!text.contains("paths:"));
+        assert!(text.contains("\n# Makefile\n"));
+        assert!(!dest.join("makefile-guide.md").exists());
+        assert!(!dest.join("git-workflow-guide.instructions.md").exists());
+        let plain = copilot_instruction("# Rule\n");
+        assert_eq!(plain, "---\napplyTo: \"**\"\n---\n\n# Rule\n");
+        let crlf = copilot_instruction(
+            "---\r\ndescription: d\r\npaths:\r\n  - \"*.sql\"\r\n---\r\nbody\r\n",
+        );
+        assert_eq!(crlf, "---\ndescription: d\napplyTo: \"*.sql\"\n---\nbody\n");
     }
 
     #[test]

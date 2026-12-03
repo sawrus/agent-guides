@@ -502,6 +502,7 @@ mod tests {
         assert!(doctor_agent_supported("claude"));
         assert!(doctor_agent_supported("gemini"));
         assert!(!doctor_agent_supported("cursor"));
+        assert!(!doctor_agent_supported("copilot"));
         assert!(!doctor_agent_supported("default"));
     }
 

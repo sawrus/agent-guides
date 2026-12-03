@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agentic quality gate for Claude Code, Codex, and OpenCode (docs/agentic-v2-lean/README.md).
+"""Agentic quality gate for Claude Code, Codex, OpenCode, and GitHub Copilot (Stop only; docs/agentic-v2-lean/README.md).
 
 `--event stop`: when the working tree changed since install (`.agentic/gate/baseline.json` holds the hashes of
 files that were uncommitted then), run the project checks; on failure ask the agent to continue
@@ -224,7 +224,7 @@ def record_base(mode, host=None):
 def stop(project, payload, host=None):
     config = settings(project)
     changed = changed_files(project)
-    session = str(payload.get('session_id') or 'default')
+    session = str(payload.get('session_id') or payload.get('sessionId') or 'default')  # Copilot: sessionId
     state = load_state(project)
     record = state.get(session, {'blocks': 0, 'changelog_asked': False})
     pack_version, profile = manifest_info(project)
@@ -1028,7 +1028,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--event', choices=EVENT_CHOICES, required=True)
     parser.add_argument('--project-dir', default='.')
-    parser.add_argument('--host', choices=('claude', 'codex', 'opencode'))
+    parser.add_argument('--host', choices=('claude', 'codex', 'opencode', 'copilot'))
     parser.add_argument('--base', help='ci: base ref of the diff (default: from the CI environment, then origin/HEAD)')
     parser.add_argument('--format', choices=('markdown', 'json'), default='markdown', help='ci: stdout format')
     parser.add_argument('--out', help='ci: record path (default: .agentic/gate/last.json)')

@@ -60,6 +60,7 @@ A real `agentic tui` session, recorded key by key: three agents, the lean profil
 | ☑️ | **Antigravity** | Configs ship | Agents, rules and workflows are installed; no recorded run yet |
 | ☑️ | **Gemini** | Configs ship | Agents and workflows are installed; no recorded run yet |
 | ☑️ | **Cursor · Kilocode** | Configs ship | Rules and MCP settings are installed; no recorded run yet |
+| ☑️ | **GitHub Copilot** | Configs only | Instructions, path rules, skills, `explorer` agent, gate hook and MCP are installed; no recorded run yet |
 
 "Real runs" means that the agent's own CLI ran the installed instructions and a separate grader checked the
 result. Details per feature: [platform matrix](docs/agentic-reference.md#feature-support-by-platform).

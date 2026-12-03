@@ -16,7 +16,7 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-HOSTS = ('claude', 'codex', 'opencode')
+HOSTS = ('claude', 'codex', 'opencode', 'copilot')
 SELECTION = ('software', 'software.backend,software.general')  # default; --all-selections measures ART-B1
 FRONT_MATTER = re.compile(r'\A---\n(.*?)\n---\n?', re.S)
 # A loading directive in AGENTS.md that tells the agent to read every rule up front.
@@ -38,8 +38,8 @@ def field(meta, name):
 
 
 def scoped(meta):
-    """Rules with `paths:` load only when a matching file is touched (Claude Code path-scoped rules)."""
-    return re.search(r'^paths:', meta, re.M) is not None
+    """Rules with `paths:` (Claude Code) or a narrower `applyTo` (Copilot) load only for matching files."""
+    return re.search(r'^paths:', meta, re.M) is not None or scoped_instruction(meta)
 
 
 def read(path):
@@ -60,6 +60,11 @@ def expand_imports(path, seen=None):
 
 def unscoped_rules(folder):
     return [p for p in sorted(folder.glob('*.md')) if not scoped(split_front_matter(read(p))[0])]
+
+
+def scoped_instruction(meta):
+    """Copilot `applyTo: "**"` applies to every file, so it counts as always-on."""
+    return re.search(r'^applyTo:', meta, re.M) is not None and field(meta, 'applyTo') != '**'
 
 
 def descriptions(paths):
@@ -103,6 +108,12 @@ def measure(host, project):
             parts['main_agent'] = agent_body(project / f'.opencode/agents/{primary}.md') if primary else ''
             skill_dirs = ('.opencode/skills', '.claude/skills', '.agents/skills')
             listed = [*(project / '.opencode/agents').glob('*.md'), *(project / '.opencode/commands').glob('*.md')]
+        elif host == 'copilot':
+            # Copilot adds .github/copilot-instructions.md to AGENTS.md; path-scoped instructions are not always-on.
+            parts['instructions'] += read(project / '.github/copilot-instructions.md')
+            rule_dirs.append(project / '.github/instructions')
+            skill_dirs = ('.agents/skills',)
+            listed = [*(project / '.github/agents').glob('*.agent.md')]
         else:
             skill_dirs = ('.agents/skills',)
             listed = [*(project / '.codex/agents').glob('*.toml')]

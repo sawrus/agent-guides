@@ -170,6 +170,17 @@ class AcceptanceRecord(unittest.TestCase):
                    for _ in range(4)]
         self.assertEqual(json.loads(outputs[-1]), {'systemMessage': 'Agentic gate: NOT ACCEPTED (max_blocks)'})
 
+    def test_copilot_agent_stop_blocks_per_session_id(self):
+        root = project(RED, changelog=False)
+        (root / 'app.py').write_text('x = 2\n')
+        script = str(Path(gate.__file__).resolve())
+        argv = ['python3', script, '--host', 'copilot', '--event', 'stop']
+        payload = '{"sessionId": "c", "stopReason": "end_turn", "stop_hook_active": false}'
+        result = subprocess.run(argv, input=payload, capture_output=True, text=True, cwd=root)
+        self.assertEqual(json.loads(result.stdout)['decision'], 'block')
+        state = json.loads((root / '.agentic/gate/state.json').read_text())
+        self.assertEqual(state['c']['blocks'], 1)
+
 
 class RecordSchema(unittest.TestCase):
     def test_stop_record_has_schema_fields(self):

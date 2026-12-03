@@ -15,6 +15,7 @@ covers:
   - extensions/claude/CLAUDE.md
   - extensions/gemini/**
   - extensions/antigravity/**
+  - extensions/copilot/**
   - scripts/render_coverage_scorecard.py
   - scripts/generate_how_to_use_agentic_gif.py
 ---
@@ -78,6 +79,7 @@ agent-guides/
 │   ├── antigravity/           # Antigravity platform configs
 │   ├── codex/                 # Codex custom agents and override configs
 │   │   └── agents/            # SDLC agents + post-task specialists for .codex/agents/
+│   ├── copilot/               # GitHub Copilot files for .github/ (instructions pointer, explorer agent)
 │   └── gemini/                # Gemini-specific configs
 │   │   └── agents/            # SDLC agents + post-task specialists for .gemini/agents/
 ├── areas/template/            # Authoring templates — start here for new content
@@ -250,6 +252,7 @@ convention. The installed [REVIEW_PIPELINE.md](../REVIEW_PIPELINE.md) is loaded 
 | OpenCode    | `project/.opencode/agents/*.md` | Markdown with frontmatter      | [OpenCode agents](https://opencode.ai/docs/agents/) · [repo setup note](opencode_setup.md) |
 | Codex       | `project/.codex/agents/*.toml`  | TOML custom agents             | [Codex subagents](https://developers.openai.com/codex/subagents)                                |
 | Gemini      | `project/.gemini/agents/*.md`   | Markdown with YAML frontmatter | [Gemini subagents](https://geminicli.com/docs/core/subagents)                                   |
+| GitHub Copilot | `project/.github/agents/*.agent.md` | Markdown with YAML frontmatter; `explorer` only | [Copilot custom agents](https://docs.github.com/en/copilot/reference/custom-agents-configuration) |
 
 ---
 
@@ -287,23 +290,23 @@ make blackbox-claude   # paid real-CLI check; also blackbox-codex, blackbox-open
 
 ✅ supported **and verified in a real CLI blackbox run** · ☑️ supported, covered by offline tests only · ➖ not supported
 
-| Feature | OpenCode | Codex | Claude Code | Gemini | Cursor · Kilocode · Antigravity |
-|:--|:-:|:-:|:-:|:-:|:-:|
-| SDLC role subagents (9 roles incl. `analyst`, reviewers) | ✅ | ✅ | ✅ | ☑️ | ➖ |
-| Rules (auto-loaded) | ☑️ | ☑️ ¹ | ✅ | ☑️ ¹ | ☑️ |
-| Skills | ☑️ | ☑️ ¹ | ✅ | ☑️ ¹ | ☑️ |
-| Workflows as commands | ✅ | ✅ ¹ | ✅ | ☑️ ¹ | ☑️ ¹ |
-| MCP servers (Context7, Playwright, …) | ☑️ | ☑️ | ☑️ | ☑️ | ☑️ (Cursor, Kilocode) |
-| Memory guidance (`MEMORY.md`) | ☑️ | ☑️ | ✅ | ☑️ | ☑️ |
-| Post-task review (`instruction-reviewer` + `memory-curator`) | ✅ | ✅ | ✅ | ☑️ | ➖ |
-| Model profiles per role | ☑️ (openai, githubcopilot, user) | ☑️ (TOML defaults) | ☑️ (`anthropic`) | ➖ | ➖ |
-| Telegram: task finished | ✅ (plugin) ² | ✅ (hooks) | ✅ (hooks) | ➖ | ➖ |
-| Telegram: waiting for input | ✅ (plugin) ² | ☑️ (hooks) ² | ☑️ (hooks) ² | ➖ | ➖ |
-| **JEV** · workflow selection | ✅ | ✅ | ✅ | ➖ | ➖ |
-| **JEV** · subagent model routing | ✅ | ✅ | ✅ | ➖ | ➖ |
-| **JEV** · permission decisions | ☑️ | ☑️ | ☑️ | ➖ | ➖ |
-| **JEV** · reviewer evidence packet | ☑️ | ✅ | ✅ | ➖ | ➖ |
-| Real-CLI blackbox target | `make blackbox-opencode` | `make blackbox-codex` | `make blackbox-claude` | ➖ | ➖ |
+| Feature | OpenCode | Codex | Claude Code | GitHub Copilot | Gemini | Cursor · Kilocode · Antigravity |
+|:--|:-:|:-:|:-:|:-:|:-:|:-:|
+| SDLC role subagents (9 roles incl. `analyst`, reviewers) | ✅ | ✅ | ✅ | ➖ (`explorer` only) | ☑️ | ➖ |
+| Rules (auto-loaded) | ☑️ | ☑️ ¹ | ✅ | ☑️ | ☑️ ¹ | ☑️ |
+| Skills | ☑️ | ☑️ ¹ | ✅ | ☑️ | ☑️ ¹ | ☑️ |
+| Workflows as commands | ✅ | ✅ ¹ | ✅ | ☑️ ¹ | ☑️ ¹ | ☑️ ¹ |
+| MCP servers (Context7, Playwright, …) | ☑️ | ☑️ | ☑️ | ☑️ | ☑️ | ☑️ (Cursor, Kilocode) |
+| Memory guidance (`MEMORY.md`) | ☑️ | ☑️ | ✅ | ☑️ | ☑️ | ☑️ |
+| Post-task review (`instruction-reviewer` + `memory-curator`) | ✅ | ✅ | ✅ | ➖ | ☑️ | ➖ |
+| Model profiles per role | ☑️ (openai, githubcopilot, user) | ☑️ (TOML defaults) | ☑️ (`anthropic`) | ➖ | ➖ | ➖ |
+| Telegram: task finished | ✅ (plugin) ² | ✅ (hooks) | ✅ (hooks) | ➖ | ➖ | ➖ |
+| Telegram: waiting for input | ✅ (plugin) ² | ☑️ (hooks) ² | ☑️ (hooks) ² | ➖ | ➖ | ➖ |
+| **JEV** · workflow selection | ✅ | ✅ | ✅ | ➖ | ➖ | ➖ |
+| **JEV** · subagent model routing | ✅ | ✅ | ✅ | ➖ | ➖ | ➖ |
+| **JEV** · permission decisions | ☑️ | ☑️ | ☑️ | ➖ | ➖ | ➖ |
+| **JEV** · reviewer evidence packet | ☑️ | ✅ | ✅ | ➖ | ➖ | ➖ |
+| Real-CLI blackbox target | `make blackbox-opencode` | `make blackbox-codex` | `make blackbox-claude` | ➖ | ➖ | ➖ |
 
 ¹ Through the shared `.agent/` directory that `AGENTS.md` tells the agent to read, not a native discovery path.
 ² Real CLI, real Telegram bot, outside the blackbox target (2026-10-16). OpenCode V2 delivered both events;
@@ -357,6 +360,40 @@ project/.claude/                 ← with --agent-os claude
 ```
 
 ---
+
+### GitHub Copilot
+
+`--agent-os copilot` writes these files. Status: configs only; no real Copilot run is recorded.
+
+| File | Copilot feature | Source |
+|:--|:--|:--|
+| `AGENTS.md` (root) | Agent instructions: cloud agent, code review, Copilot CLI, VS Code chat | generated |
+| `.github/copilot-instructions.md` | Repository instructions for every surface; points to `AGENTS.md` | `extensions/copilot/` |
+| `.github/instructions/<rule>.instructions.md` | Path-specific instructions; `applyTo` is the rule's `paths:` joined with commas | pack rules |
+| `.agents/skills/<name>/SKILL.md` | Agent skills (shared with Codex) | pack, company, and skill pack skills |
+| `.github/agents/explorer.agent.md` | Custom agent `explorer` (`tools: ['read', 'search']`, `user-invocable: false`) | `extensions/copilot/` |
+| `.github/hooks/agentic-gate.json` | `agentStop` hook that runs the Stop gate | generated |
+| `.mcp.json` | MCP servers (`mcpServers`; shared with Claude Code) | generated |
+
+- Rules with `trigger: manual` stay in `.agent/rules/`; Copilot reads them on demand, as on other hosts.
+- Workflows stay in `.agent/workflows/`. agentic writes no `.github/prompts/*.prompt.md`: VS Code runs prompt files
+  only in its deprecated Local harness and recommends skills instead.
+- A `team` profile installs no role agents for Copilot: Copilot has only the `explorer` helper.
+- Before the first install, an existing `.github/copilot-instructions.md` or other Copilot file without the agentic
+  marker belongs to the project: agentic keeps it and prints a warning. Later runs follow the manifest rules.
+- The cloud agent and code review read the files from the repository, so commit them. The cloud agent takes MCP
+  servers from the repository settings on GitHub.com, not from `.mcp.json`.
+- `--agents-md keep`: the pointer in `.github/copilot-instructions.md` names `.agent/AGENTS.md`.
+
+Sources (checked 2026-12-03):
+[repository instructions](https://docs.github.com/en/copilot/how-tos/configure-custom-instructions/add-repository-instructions),
+[support matrix](https://docs.github.com/en/copilot/reference/custom-instructions-support),
+[agent skills](https://docs.github.com/en/copilot/concepts/agents/about-agent-skills),
+[custom agents](https://docs.github.com/en/copilot/reference/custom-agents-configuration),
+[hooks](https://docs.github.com/en/copilot/reference/hooks-configuration),
+[Copilot CLI MCP](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers),
+[VS Code MCP configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration),
+[VS Code prompt files](https://code.visualstudio.com/docs/copilot/customization/prompt-files).
 
 ### Company rules in the manifest
 
@@ -419,6 +456,8 @@ How each host reads the guidance in `keep` mode:
   does not install it and removes an unchanged copy. Root `AGENTS.md` also reaches OpenCode natively, so the
   short root text is in context twice. The check above with a code word in `.agent/AGENTS.md` returned the code
   word with the plugin installed.
+- **GitHub Copilot.** It reads root `AGENTS.md` (the project text); `.github/copilot-instructions.md` tells it to
+  read `.agent/AGENTS.md`.
 - **Other hosts** (`default`, Cursor, Kilo Code) read root `AGENTS.md` only.
 
 `.agentic.json` stores `settings.agents_md: "keep"`; `generate` writes no key. `install` without `--agents-md`,

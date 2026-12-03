@@ -1,5 +1,19 @@
 # Changelog
 
+## v17.3.0
+
+- New host GitHub Copilot: `agentic install --agent-os copilot` (also in the TUI host list). Copilot is the agent
+  that many teams already use, so the shared rules and the gate now reach it too. Status: configs only, no recorded
+  real run. It writes `.github/copilot-instructions.md` (a pointer to `AGENTS.md`), one
+  `.github/instructions/<rule>.instructions.md` per path-scoped rule with `applyTo` from the rule's `paths:`, the
+  read-only `explorer` custom agent in `.github/agents/explorer.agent.md`, skills in the shared `.agents/skills/`,
+  MCP servers in `.mcp.json`, and the Stop gate as an `agentStop` hook in `.github/hooks/agentic-gate.json`.
+  Workflows stay in `.agent/workflows/`; agentic writes no prompt files. Before the first install, an existing
+  `.github/copilot-instructions.md` without the agentic marker stays as it is. `upgrade` keeps local edits, and
+  removing `copilot` from the hosts removes its unchanged files. See `docs/agentic-reference.md#github-copilot`.
+- The gate runtime accepts `--host copilot` and reads the Copilot `sessionId`.
+- `scripts/context_budget.py` measures Copilot too.
+
 ## v17.2.0
 
 - The quality gate now runs in CI on pull and merge requests. Changes from background agents (Copilot coding
