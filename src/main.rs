@@ -2,6 +2,7 @@ use std::process::ExitCode;
 
 mod agentsmd;
 mod app;
+mod bench;
 mod claude;
 mod company;
 mod config;
@@ -76,6 +77,7 @@ Usage:
   {name} self-install [--bin-dir <dir>] [--force] [--dry-run]
   {name} gate --ci [--base <ref>] [--format markdown|json] [--out <path>] [--command <cmd>]... [--project-dir <dir>]
   {name} report [<path>...] [--format markdown|json] [--since <date>] [--newest <n>]
+  {name} bench [--project-dir <dir>] [--tasks <file>] [--hosts claude] [--runs 1..5] [--out <dir>] [--dry-run] [--yes] | --init
   {name} --version
 
 Behavior:
@@ -124,6 +126,7 @@ Examples:
   {name} self-install --force
   {name} gate --ci --base origin/main
   {name} report records/ --since 2026-11-01
+  {name} bench --dry-run
 "#,
         title = APP_TITLE,
         version = app_version_label(),
@@ -173,6 +176,10 @@ fn run(args: Vec<String>) -> Result<()> {
     // Team report over gate records: read-only, no installer state (docs/team-report.md).
     if args.first().map(String::as_str) == Some("report") {
         return report::run_cli(&args[1..]);
+    }
+    // A/B of the agentic install on the user's repository: runs agents in clones only (docs/user-bench.md).
+    if args.first().map(String::as_str) == Some("bench") {
+        return bench::run_cli(&args[1..]);
     }
     let mut app = App::new()?;
     app.load_user_config();
@@ -636,6 +643,7 @@ mod tests {
             "skills",
             "--skill-pack",
             "self-install",
+            "bench",
             "--version",
         ] {
             assert!(text.contains(needle), "{needle}");

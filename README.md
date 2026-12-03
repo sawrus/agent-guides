@@ -78,6 +78,8 @@ Other results, including what did not help (helper agents and JEV routing gave n
 [round 6 results](docs/agentic-v2-lean/results.md#round-6-rules-h0-h4-h-clean-h-clean-devops-2026-10-27) ·
 [comparison](docs/agentic-v2-lean/comparison.md).
 
+Measure it on your repo: `agentic bench` ([how](docs/user-bench.md)).
+
 ## Options
 
 Everything below is optional. Install defaults are in the [reference](docs/agentic-reference.md).

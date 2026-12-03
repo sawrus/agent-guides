@@ -1,0 +1,39 @@
+# agentic bench tasks (docs/user-bench.md).
+# Each task runs in two variants: `plain` (your HEAD without agentic files) and `agentic` (HEAD plus your
+# agentic install). A run passes when every `acceptance` command exits 0 and every diff check holds.
+# Change the commands below to the ones your project uses (for example `npm test`, `cargo test`, `pytest`).
+
+# Optional commands that run once in each variant before the agents start (for example `npm ci`).
+setup: []
+
+tasks:
+  - id: add-unit-test
+    prompt: |
+      Find one small function or method in this repository that has no unit test.
+      Add a focused unit test for it, in the test framework and style that the project already uses.
+      Do not change production code. Run the project's tests before you finish.
+    acceptance:
+      - make test
+    # Checks on the result diff (regular expressions): an added line must match each `diff_contains`,
+    # no added line may match a `diff_excludes`, a changed path must match each `changed`, no changed path
+    # may match an `unchanged`.
+    diff_contains:
+      - '(?i)test'
+
+  - id: fix-lint-issue
+    prompt: |
+      Run the project's linter. Fix one lint warning or error with the smallest change that keeps the behavior.
+      If the linter reports nothing, change nothing and say so. Run the linter and the tests before you finish.
+    acceptance:
+      - make lint
+      - make test
+
+  - id: small-feature
+    prompt: |
+      Add one small, backward-compatible improvement that a user of this project would notice,
+      for example a clearer error message or a missing help text. Add or update a test for it.
+      Add a line about it to CHANGELOG.md (create the file if it is missing). Run the tests before you finish.
+    acceptance:
+      - make test
+    changed:
+      - '(^|/)CHANGELOG\.md$'
