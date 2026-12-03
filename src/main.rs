@@ -28,6 +28,7 @@ mod project_inventory;
 mod project_transaction;
 mod project_update;
 mod prompt;
+mod report;
 mod selfinstall;
 mod skill_packs;
 mod source;
@@ -74,6 +75,7 @@ Usage:
   {name} skills add <git-url[#ref][:skills_root]|dir> [--id <id>] [--select a,b] [--exclude x] | list | remove <id> | update [<id>]
   {name} self-install [--bin-dir <dir>] [--force] [--dry-run]
   {name} gate --ci [--base <ref>] [--format markdown|json] [--out <path>] [--command <cmd>]... [--project-dir <dir>]
+  {name} report [<path>...] [--format markdown|json] [--since <date>] [--newest <n>]
   {name} --version
 
 Behavior:
@@ -121,6 +123,7 @@ Examples:
   {name} upgrade --version v16.5.0
   {name} self-install --force
   {name} gate --ci --base origin/main
+  {name} report records/ --since 2026-11-01
 "#,
         title = APP_TITLE,
         version = app_version_label(),
@@ -166,6 +169,10 @@ fn run(args: Vec<String>) -> Result<()> {
     // CI quality gate: no installer state, exit code from the gate runtime (docs/gate-ci.md).
     if args.first().map(String::as_str) == Some("gate") {
         return gate::run_ci_cli(&args[1..]);
+    }
+    // Team report over gate records: read-only, no installer state (docs/team-report.md).
+    if args.first().map(String::as_str) == Some("report") {
+        return report::run_cli(&args[1..]);
     }
     let mut app = App::new()?;
     app.load_user_config();

@@ -1,5 +1,23 @@
 # Changelog
 
+## v17.4.0
+
+- New command `agentic report [<path>...] [--format markdown|json] [--since <date>] [--newest <n>]`. A team lead
+  can now see whether agent work passes the gate across the team. The command reads gate records (CI artifacts of
+  `agentic gate --ci` and `.agentic/gate/last.json` files) and prints totals, the acceptance rate, counts by
+  reason code, mode, host, and CI provider, the top finding codes, and the newest not accepted records with the
+  change id and run URL. It skips files that are not gate records and records with an unknown `schema_version`
+  (with a warning). It is read-only and uses no network. See `docs/team-report.md`.
+- The report shows which agent fails the gate: a `by_agent` table. The CI gate now fills `agent` (`host` stays
+  `null` in CI) from the bot login of the pull request author, `Co-authored-by` trailers of known agent identities
+  (not people with such a word in the name) and `Generated with Claude Code` in the changed commits, the source
+  branch prefix, and, last, the run actor when the author is unknown. The prefixes are `copilot/`,
+  `codex/`, `claude/`, `cursor/`, `gemini/`. The new key `agent_evidence` lists the rules that matched. With no
+  match `agent` stays `null`; the gate never guesses a person. Stop records set `agent` to the host.
+- Every record has a new `record_id` (UUID). Each Stop also appends its record to `.agentic/gate/history.jsonl`
+  (newest 1000 records, at most 1 MB), so a lead can see more than the last stop. `agentic report` reads `.jsonl`
+  files and counts a record once by `record_id`. All new keys are optional; `schema_version` stays `1`.
+
 ## v17.3.0
 
 - New host GitHub Copilot: `agentic install --agent-os copilot` (also in the TUI host list). Copilot is the agent

@@ -195,18 +195,20 @@ the merge request pipeline, so a failed gate blocks the merge.
 
 The record is one JSON object. CI mode and the Stop hook write the same schema; `mode` tells them apart. Every key
 is always present (an unknown value is `null`). Version 1 adds keys to the earlier `last.json` and keeps all old
-keys with their meaning. A later `agentic report` command aggregates these records, so a change that renames or
+keys with their meaning. [`agentic report`](team-report.md) aggregates these records, so a change that renames or
 removes a key, or changes its meaning, needs a new `schema_version`.
 
 | Key | Type | Meaning |
 |---|---|---|
 | `schema_version` | integer | `1`. Records without this key are the older Stop records (version 0). |
+| `record_id` | string | Random UUID of the record, new in each record. `agentic report` uses it to count a record once. Older records have none. |
 | `mode` | string | `ci` or `stop`. |
 | `time` | string | Local time of the runner, `YYYY-MM-DDTHH:MM:SS`, no zone (kept for compatibility). |
 | `time_utc` | string | UTC time, `YYYY-MM-DDTHH:MM:SSZ`. |
 | `session` | string or null | Host session id (`stop`); `null` in CI. |
-| `host` | string or null | `claude`, `codex`, `opencode`, or `copilot` (`stop`); `null` in CI, where the author is unknown. |
-| `agent` | null | Reserved for the agent that made the change; `null` while unknown. |
+| `host` | string or null | The host whose hook ran: `claude`, `codex`, `opencode`, or `copilot` (`stop`). Always `null` in CI; the guess lives in `agent` and `agent_evidence`. |
+| `agent` | string or null | The agent that made the change. `stop`: the host. `ci`: a guess from evidence (see [Agent attribution](#agent-attribution-in-ci)): `claude`, `copilot`, `codex`, `cursor`, or `gemini`. `null` when nothing matches. The gate never writes `human`. |
+| `agent_evidence` | array of strings | Which rules matched, for example `hook:claude`, `bot:copilot-swe-agent[bot]`, `trailer:co-authored-by:claude`, `branch:codex/`. Empty when `agent` is `null`. |
 | `agentic_version` | string or null | Version of the agentic binary that ran CI mode (for example `v17.2.0`); `null` when the hook runs the installed runtime. |
 | `pack_version` | string or null | `.agentic.json` `_agentic.updated_by` (the installer version of the project), or `null`. |
 | `profile` | string or null | `.agentic.json` `settings.profile`, or `null`. |
@@ -247,10 +249,42 @@ removes a key, or changes its meaning, needs a new `schema_version`.
 | `checks_passed` | both | yes | Changes, and no blocking finding. |
 | `no_changes` | both | yes | No changed files. |
 
+### Agent attribution in CI
+
+The CI gate cannot know who wrote a change. It looks for evidence in the pull or merge request and records it in
+`agent_evidence`, so you can audit the guess. The rules, in order of priority:
+
+1. The bot login of the pull request author (`pull_request.user.login` in the GitHub event): `Copilot` and
+   `copilot-swe-agent[bot]`, `claude[bot]`, `chatgpt-codex-connector[bot]`, `cursoragent`.
+2. Commit trailers in `base..HEAD`. A `Co-authored-by:` trailer counts only when it names a known agent: by email
+   (`noreply@anthropic.com`, `...+Copilot@users.noreply.github.com`, `noreply@openai.com`, the Codex bot,
+   `cursoragent@cursor.com`) or by an exact name (`Claude`, `Claude Opus 4.5`, `Copilot`, `Codex`, `Cursor Agent`,
+   `Gemini`). A person with such a word in the name (`Claude Dupont`, `Jean-Claude`) or an address at one of
+   these companies does not count. The line `Generated with [Claude Code]` also counts.
+3. The source branch prefix (`GITHUB_HEAD_REF`, `CI_MERGE_REQUEST_SOURCE_BRANCH_NAME`): `copilot/`, `codex/`,
+   `claude/`, `cursor/`, `gemini/`.
+4. The bot login of the run actor (`GITHUB_ACTOR`, `GITLAB_USER_LOGIN`), only when the pull request author is
+   unknown (no event file, or a run that is not a pull request). Evidence: `actor:<login>`. The actor pushed
+   once; it is not the author, so this rule ranks last.
+
+The first rule that matches picks `agent`. When another rule names a different agent, `agent_evidence` ends with
+`conflict:<names>`. If no rule matches, `agent` stays `null`. A person is never guessed: a change without a
+match is "unknown", not "human". An agent that works under a human account and leaves no trailer or branch prefix
+is not found.
+
+### Stop history
+
+Each Stop also appends its record as one JSON line to `.agentic/gate/history.jsonl`. The file keeps the newest
+1000 records and at most 1 MB. `last.json` keeps only the latest record. A line over 64 KB loses the long check
+output first.
+
+The history is best effort. A line can be lost when the file is locked (Windows) or when the stop lock was not
+taken. The next write removes a leftover `history.jsonl.tmp`.
+
 ## Limits
 
-- The gate sees committed changes only. It does not know which agent or person wrote the change: `host` and
-  `agent` are `null`, and `actor` is the account that started the run.
+- The gate sees committed changes only. In CI the author is a guess from evidence (see above), and `actor` is the
+  account that started the run.
 - The secret checks are pattern checks on added lines. They do not replace a secret scanner.
 - The gate runs the check commands in the CI job. The job image needs the project toolchain.
 - The Windows runner path of the action is not tested in this repository's CI.

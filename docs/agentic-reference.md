@@ -127,6 +127,12 @@ project checks, the CHANGELOG rule, secret checks, and optional docs coverage. I
 `ci/gitlab/agentic-gate.yml` run it. The install script takes `AGENTIC_VERSION=vX.Y.Z` to install one release.
 See [quality gate in CI](gate-ci.md).
 
+### Team report
+
+`agentic report [<path>...]` reads gate records (CI artifacts and `last.json` files) and prints the acceptance rate,
+the breakdown by reason, mode, host, and CI provider, and the newest not accepted records. It is read-only and uses
+no network. See [team report](team-report.md).
+
 ### Upgrade behavior
 
 
