@@ -9,6 +9,14 @@
   `--dry-run` prints the plan and the number of agent runs, a real run asks for confirmation unless `--yes`.
   Runs work in clones without a remote; the user's checkout is only read. The command reuses the SDLC benchmark
   harness (`scripts/bench_sdlc.py`), which the binary now embeds. See `docs/user-bench.md`.
+- `agentic bench` safety and fairness: the plain variant removes only paths inside the copy (never a global
+  config from the manifest) and keeps the user's content of merged configs minus agentic's keys and hooks; the
+  install step runs with an isolated `HOME`; both variants read `.agentic.json` from `HEAD` (an uncommitted one is
+  refused) and get a fresh one-commit history; the tasks file is in neither copy. Patterns are checked with Python
+  `re` before any run; a grading failure keeps the paid run's record; harness errors are counted per variant. The
+  out directory needs the bench marker before anything in it is removed. The resume key covers the manifest,
+  agentic version, install, setup, and caps. `--init --dry-run` writes nothing.
+- Docs coverage treats a version-only change of the Claude Code plugin manifest as a release bump.
 
 ## v17.5.0
 

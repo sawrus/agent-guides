@@ -17,6 +17,8 @@ const HOSTS: [&str; 3] = ["claude", "codex", "opencode"];
 const CUSTOM_HOST: &str = "custom";
 const DEFAULT_SECONDS: u64 = 480;
 const MAX_RUNS: u32 = 5;
+/// Written into every out directory; the harness removes paths only below a directory with this file.
+const OUT_MARKER: &str = ".agentic-bench-out";
 
 /// Harness files, at their repository paths (the scripts find each other through them).
 const HARNESS: [(&str, &str); 7] = [
@@ -292,20 +294,6 @@ fn validate(value: &Value) -> Result<TaskFile, String> {
             id,
             prompt,
         };
-        for pattern in task
-            .diff_contains
-            .iter()
-            .chain(&task.diff_excludes)
-            .chain(&task.changed)
-            .chain(&task.unchanged)
-        {
-            regex::Regex::new(pattern).map_err(|e| {
-                format!(
-                    "task '{}': bad regular expression '{pattern}': {e}",
-                    task.id
-                )
-            })?;
-        }
         if task.acceptance.is_empty() && task.checks() == 0 {
             return Err(format!(
                 "task '{}': give at least one `acceptance` command or diff check",
@@ -705,11 +693,38 @@ fn default_out(project: &Path, head: &str) -> PathBuf {
 }
 
 /// What the agentic variant installs: `config` (the project's `.agentic.json`) or `default`.
-fn install_summary(project: &Path, hosts: &[String]) -> (String, String, Vec<String>) {
+fn install_summary(
+    project: &Path,
+    head: &str,
+    hosts: &[String],
+) -> Result<(String, String, Vec<String>), String> {
     let mut notes = Vec::new();
-    let manifest = std::fs::read_to_string(project.join(crate::PROJECT_MANIFEST_NAME))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let name = crate::PROJECT_MANIFEST_NAME;
+    // Both variants come from HEAD, so the selection must too: an uncommitted manifest would measure an install
+    // that the plain variant cannot strip.
+    let committed = git(project, &["show", &format!("{head}:{name}")]);
+    let local = std::fs::read_to_string(project.join(name)).ok();
+    match (&committed, &local) {
+        (None, Some(_)) => {
+            return Err(format!(
+                "{name} is not committed; the bench copies HEAD. Commit it, or move it away to bench a default install."
+            ))
+        }
+        (Some(c), Some(l)) if c.trim_end() != l.trim_end() => {
+            return Err(format!(
+                "{name} has uncommitted changes; the bench copies HEAD. Commit or revert them first."
+            ))
+        }
+        _ => {}
+    }
+    if committed.is_none()
+        && git(project, &["ls-tree", "--name-only", head, ".agent/"]).is_some_and(|s| !s.is_empty())
+    {
+        notes.push(format!(
+            "HEAD has agentic files (.agent/) but no committed {name}: the plain variant keeps them"
+        ));
+    }
+    let manifest = committed.and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let Some(manifest) = manifest else {
         let real: Vec<&str> = hosts
             .iter()
@@ -725,14 +740,14 @@ fn install_summary(project: &Path, hosts: &[String]) -> (String, String, Vec<Str
             "no {} in the project: the agentic variant uses a default install",
             crate::PROJECT_MANIFEST_NAME
         ));
-        return (
+        return Ok((
             "default".into(),
             format!(
                 "agentic install --agent-os {agent_os} --areas software \
                  --specializations software.backend,software.general"
             ),
             notes,
-        );
+        ));
     };
     let settings = &manifest["settings"];
     let list = |key: &str| -> Vec<String> {
@@ -754,7 +769,7 @@ fn install_summary(project: &Path, hosts: &[String]) -> (String, String, Vec<Str
             ));
         }
     }
-    (
+    Ok((
         "config".into(),
         format!(
             "the project's {} selection: agent_os {}, areas {}, specializations {}, profile {}",
@@ -765,12 +780,14 @@ fn install_summary(project: &Path, hosts: &[String]) -> (String, String, Vec<Str
             settings["profile"].as_str().unwrap_or("lean"),
         ),
         notes,
-    )
+    ))
 }
 
 struct Plan {
     project: PathBuf,
     head: String,
+    /// The tasks file, relative to the project, when it lies inside it.
+    tasks_rel: Option<String>,
     tasks_path: PathBuf,
     file: TaskFile,
     hosts: Vec<String>,
@@ -895,6 +912,17 @@ fn build_plan(o: &Opts) -> Result<Plan, String> {
         }
     })?;
     let file = parse_tasks(&text).map_err(|e| format!("{}: {e}", tasks_path.display()))?;
+    if let Some(errors) = python_pattern_errors(&file) {
+        if !errors.is_empty() {
+            return Err(format!("{}: {}", tasks_path.display(), errors.join("; ")));
+        }
+    } else {
+        notes.push("regular expressions not checked: Python 3 is missing".into());
+    }
+    let tasks_rel = tasks_path
+        .strip_prefix(&project)
+        .ok()
+        .map(|r| r.to_string_lossy().to_string());
     let hosts = o.hosts();
     let out = match &o.out {
         Some(out) => resolve(out).map_err(|e| format!("--out {out}: {e}"))?,
@@ -905,6 +933,16 @@ fn build_plan(o: &Opts) -> Result<Plan, String> {
             "--out must be outside the project: the runs must not change your checkout".into(),
         );
     }
+    if project.starts_with(&out) {
+        return Err("--out must not contain the project".into());
+    }
+    let used = std::fs::read_dir(&out).is_ok_and(|mut d| d.next().is_some());
+    if used && !out.join(OUT_MARKER).is_file() {
+        return Err(format!(
+            "--out {} is not empty and was not made by agentic bench; use a new or empty directory",
+            out.display()
+        ));
+    }
     if let Some(repo) = enclosing_repo(&out) {
         return Err(format!(
             "--out {} is inside the git repository {repo}; agents there would read its guidance. \
@@ -912,7 +950,7 @@ fn build_plan(o: &Opts) -> Result<Plan, String> {
             out.display()
         ));
     }
-    let (install, install_text, more) = install_summary(&project, &hosts);
+    let (install, install_text, more) = install_summary(&project, &head, &hosts)?;
     notes.extend(more);
     for host in hosts.iter().filter(|h| h.as_str() != CUSTOM_HOST) {
         if !on_path(host) {
@@ -922,6 +960,7 @@ fn build_plan(o: &Opts) -> Result<Plan, String> {
     Ok(Plan {
         project,
         head,
+        tasks_rel,
         tasks_path,
         file,
         hosts,
@@ -940,6 +979,14 @@ fn init(o: &Opts) -> crate::Result<()> {
     let path = project.join(TASKS_REL);
     if path.exists() && !o.force {
         return Err(format!("{} exists; add --force to replace it", path.display()).into());
+    }
+    if o.dry_run {
+        println!(
+            "Dry run: would write {} ({} bytes). Nothing was written.",
+            path.display(),
+            TEMPLATE.len()
+        );
+        return Ok(());
     }
     std::fs::create_dir_all(path.parent().unwrap())?;
     std::fs::write(&path, TEMPLATE)?;
@@ -989,12 +1036,42 @@ fn plan_json(plan: &Plan, o: &Opts) -> crate::Result<Value> {
     map.insert("seed".into(), json!(0));
     map.insert("agent_cmd".into(), json!(o.agent_cmd));
     map.insert("install".into(), json!(plan.install));
+    map.insert("agentic_version".into(), json!(crate::app_version_label()));
+    map.insert("tasks_rel".into(), json!(plan.tasks_rel));
     map.insert("setup".into(), json!(plan.file.setup));
     map.insert(
         "tasks".into(),
         Value::Array(plan.file.tasks.iter().map(Task::to_json).collect()),
     );
     Ok(Value::Object(map))
+}
+
+/// Diff-check patterns that Python `re` rejects (the harness uses Python). None when Python is missing.
+fn python_pattern_errors(file: &TaskFile) -> Option<Vec<String>> {
+    const SCRIPT: &str = "import json, re, sys\nfor task in json.load(sys.stdin):\n    for key in ('diff_contains', 'diff_excludes', 'changed', 'unchanged'):\n        for p in task[key]:\n            try:\n                re.compile(p)\n            except re.error as e:\n                print(f\"task '{task['id']}': {key}: bad regular expression '{p}': {e}\")\n";
+    let tasks: Vec<Value> = file.tasks.iter().map(Task::to_json).collect();
+    let mut child = Command::new(hookmerge::python())
+        .args(["-c", SCRIPT])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    child
+        .stdin
+        .take()?
+        .write_all(Value::Array(tasks).to_string().as_bytes())
+        .ok()?;
+    let out = child.wait_with_output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(String::from)
+            .collect(),
+    )
 }
 
 fn python_ok() -> bool {
@@ -1039,6 +1116,10 @@ fn execute(o: &Opts) -> crate::Result<()> {
         return Ok(());
     }
     std::fs::create_dir_all(&plan.out)?;
+    std::fs::write(
+        plan.out.join(OUT_MARKER),
+        "Output of `agentic bench`; the bench removes files only below a directory with this file.\n",
+    )?;
     let script = write_harness(&plan.out.join("harness"))?;
     let plan_path = plan.out.join("plan.json");
     std::fs::write(
@@ -1133,9 +1214,9 @@ mod tests {
             err("tasks:\n  - id: a\n    prompt: p\n    acceptnce: [x]\n")
                 .contains("unknown key 'acceptnce'")
         );
+        // Patterns are Python `re`; the harness checks them, not the Rust parser.
         assert!(
-            err("tasks:\n  - id: a\n    prompt: p\n    changed: ['(']\n")
-                .contains("bad regular expression")
+            parse_tasks("tasks:\n  - id: a\n    prompt: p\n    changed: ['(?P<x>a)']\n").is_ok()
         );
         assert!(err("tasks:\n  - id: a\n    prompt: p\n    acceptance: [x]\n  - id: a\n    prompt: q\n    acceptance: [y]\n")
             .contains("duplicate id"));

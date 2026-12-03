@@ -3666,3 +3666,195 @@ fn bench_stub_agent_both_variants() {
         "base\n"
     );
 }
+
+/// Setup checks of `agentic bench` that refuse before any agent run (review fixes).
+#[cfg(unix)]
+#[test]
+fn bench_refuses_unsafe_setups() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let git = bench_fixture(repo.path());
+    let dry = |extra: &[&str], out_dir: &Path| {
+        let mut cmd = agentic(home.path());
+        cmd.args(["bench", "--dry-run", "--project-dir"])
+            .arg(repo.path())
+            .arg("--out")
+            .arg(out_dir)
+            .args(extra);
+        cmd
+    };
+    // `--init --dry-run` writes nothing.
+    let empty = tempfile::tempdir().unwrap();
+    agentic(home.path())
+        .args(["bench", "--init", "--dry-run", "--project-dir"])
+        .arg(empty.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Nothing was written"));
+    assert!(std::fs::read_dir(empty.path()).unwrap().next().is_none());
+    // An out directory that holds the project, or a foreign non-empty one, is refused.
+    dry(&[], repo.path().parent().unwrap())
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("must not contain the project"));
+    std::fs::write(out.path().join("keep.txt"), "user data").unwrap();
+    dry(&[], out.path())
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("not made by agentic bench"));
+    std::fs::write(out.path().join(".agentic-bench-out"), "").unwrap();
+    dry(&[], out.path()).assert().success();
+    // Patterns use Python `re` syntax and are checked before a run.
+    std::fs::write(
+        repo.path().join(".agentic/bench/bad.yml"),
+        "tasks:\n  - id: a\n    prompt: p\n    changed: ['(']\n",
+    )
+    .unwrap();
+    let bad = repo.path().join(".agentic/bench/bad.yml");
+    dry(&["--tasks", bad.to_str().unwrap()], &out.path().join("x"))
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains(
+            "changed: bad regular expression '('",
+        ));
+    // The selection must come from HEAD: an uncommitted or changed .agentic.json is refused.
+    std::fs::write(repo.path().join(".agentic.json"), "{}\n").unwrap();
+    dry(&[], &out.path().join("x"))
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains(".agentic.json is not committed"));
+    git(&["add", ".agentic.json"]);
+    git(&["commit", "-q", "-m", "manifest"]);
+    std::fs::write(repo.path().join(".agentic.json"), "{\"x\": 1}\n").unwrap();
+    dry(&[], &out.path().join("x"))
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("uncommitted changes"));
+}
+
+/// A committed agentic install: the plain variant strips it without leaving the clone (a global MCP config in
+/// the manifest stays untouched) and keeps the user's own hooks; the agentic install runs with an isolated HOME;
+/// a committed tasks file is in neither variant; plain has a fresh one-commit history.
+#[cfg(unix)]
+#[test]
+fn bench_committed_install_is_stripped_and_isolated() {
+    let ok = std::process::Command::new("python3")
+        .args(["-c", "import sys; sys.exit(sys.version_info < (3, 11))"])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        eprintln!("skipped: agentic bench needs Python 3.11+");
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let git = bench_fixture(root);
+    agentic(home.path())
+        .env("AGENTIC_ENABLE_CONTEXT7", "yes")
+        .args(["install", "--project-dir"])
+        .arg(root)
+        .args([
+            "--agent-os",
+            "claude,antigravity",
+            "--areas",
+            "software",
+            "--specializations",
+            "software.general",
+            "--no-doctor",
+        ])
+        .assert()
+        .success();
+    // The install registered a global config by absolute path; the user owns its current content.
+    let global = home.path().join(".gemini/antigravity/mcp_config.json");
+    let manifest = std::fs::read_to_string(root.join(".agentic.json")).unwrap();
+    assert!(manifest.contains(global.to_str().unwrap()));
+    std::fs::write(&global, "{\"mcpServers\": {\"mine\": {}}}\n").unwrap();
+    let settings_path = root.join(".claude/settings.json");
+    let mut settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings_path).unwrap()).unwrap();
+    settings["hooks"]["Stop"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"matcher": "", "hooks": [{"type": "command", "command": "make fmt"}]}));
+    std::fs::write(&settings_path, settings.to_string()).unwrap();
+    std::fs::create_dir_all(root.join("bench")).unwrap();
+    std::fs::copy(
+        root.join(".agentic/bench/tasks.yml"),
+        root.join("bench/tasks.yml"),
+    )
+    .unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "agentic install"]);
+    let target = out.path().join("bench");
+    agentic(home.path())
+        .args([
+            "bench",
+            "--yes",
+            "--timeout",
+            "60",
+            "--agent-cmd",
+            "echo value >> notes.txt",
+            "--tasks",
+            "bench/tasks.yml",
+            "--project-dir",
+        ])
+        .arg(root)
+        .arg("--out")
+        .arg(&target)
+        .current_dir(root)
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(&global).unwrap(),
+        "{\"mcpServers\": {\"mine\": {}}}\n"
+    );
+    assert!(target.join(".agentic-bench-out").is_file());
+    let plain = target.join("variants/plain");
+    let kept = std::fs::read_to_string(plain.join(".claude/settings.json")).unwrap();
+    assert!(
+        kept.contains("make fmt") && !kept.contains(".agent/gate"),
+        "{kept}"
+    );
+    assert!(!plain.join("AGENTS.md").exists() && !plain.join(".agentic.json").exists());
+    let leftover = walk(&plain.join(".agent"));
+    assert!(leftover.is_empty(), "{leftover:?}");
+    assert!(target.join("variants/agentic/AGENTS.md").is_file());
+    for variant in ["plain", "agentic"] {
+        let dir = target.join("variants").join(variant);
+        assert!(!dir.join("bench/tasks.yml").exists(), "{variant}");
+        let count = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["rev-list", "--count", "HEAD"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&count.stdout).trim(),
+            "1",
+            "{variant}"
+        );
+    }
+    // The agentic install ran with an isolated HOME below the out directory.
+    assert!(target.join("install-home/.local/share").is_dir());
+    assert!(!home.path().join("agentic-user-bench").exists());
+    let report = std::fs::read_to_string(target.join("report.md")).unwrap();
+    assert!(report.contains("Bench key `"));
+}
+
+/// Files below `dir` (none when it is missing).
+#[cfg(unix)]
+fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}

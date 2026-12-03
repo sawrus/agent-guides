@@ -23,8 +23,21 @@ Two variants, both built from your `HEAD` commit:
 
 | Variant | Content |
 |---|---|
-| `plain` | `HEAD` without agentic files. A committed `.agentic.json` and the files it manages are removed. |
-| `agentic` | `HEAD` plus your agentic install: the selection in your `.agentic.json` (`agentic upgrade --force` in the copy, with the current binary). Without `.agentic.json`: a default install (`--areas software --specializations software.backend,software.general`). |
+| `plain` | `HEAD` without agentic files. The files that the committed `.agentic.json` manages are removed, and the manifest too. Merged configs (`.claude/settings.json`, `.opencode/opencode.json`, `.codex/config.toml`) keep your content: only agentic's keys and hook entries go. Paths outside the copy (global configs in `$HOME`, `..`) are never touched. |
+| `agentic` | `HEAD` plus your agentic install: the selection in the `.agentic.json` committed at `HEAD` (`agentic upgrade --force` in the copy, with the current binary). Without a committed `.agentic.json`: a default install (`--areas software --specializations software.backend,software.general`). |
+
+Both variants read `.agentic.json` from `HEAD`. When the file in your checkout is not committed or has uncommitted
+changes, the bench stops and asks you to commit it. When `HEAD` has agentic files (`.agent/`) but no committed
+manifest, the plan warns: the plain variant keeps those files.
+
+Each variant is a fresh repository with one commit of its tree, so no agent can read the other variant's history.
+The tasks file is removed from both copies (`.agentic/bench/` and the `--tasks` file when it lies in the
+repository), so no agent can read the acceptance checks.
+
+The install step of the agentic variant runs with an isolated `HOME` and XDG folders below the out directory
+(`install-home/`). Your agentic settings and caches are copied in, so custom profiles still resolve. The install
+cannot write global configs, such as an MCP config in `$HOME`. Agent runs keep your real `HOME`, so the host CLI
+login works.
 
 For each task, variant, host, and run, the bench copies the variant into a work directory, starts the agent CLI
 headless with the task prompt, commits the result in the copy, and grades it:
@@ -56,7 +69,7 @@ agentic bench --runs 3 --yes         # no question (scripts)
 | `--agent-cmd <cmd>` | Run this shell command instead of a host CLI; the prompt comes on stdin. For tests and wrappers. |
 | `--dry-run` | Print the plan only. Nothing is written. |
 | `--yes` | Do not ask for confirmation. Without a terminal, a real run needs it. |
-| `--init [--force]` | Write the starter tasks file (`--force` replaces it). |
+| `--init [--force]` | Write the starter tasks file (`--force` replaces it). With `--dry-run` it writes nothing. |
 
 Exit codes: `0` done, `2` usage or setup error, other codes come from the harness.
 
@@ -82,7 +95,9 @@ tasks:
 ```
 
 Each task needs a `prompt` and at least one acceptance command or diff check. Unknown keys are errors, so a typo
-does not silently remove a check. Regular expressions use Python `re` syntax.
+does not silently remove a check. Regular expressions use Python `re` syntax. The bench compiles them with
+Python before the plan (also with `--dry-run`) and again before the first agent run, so a bad pattern never wastes
+a paid run.
 
 Good tasks are small (one agent session), have a deterministic check, and look like your real work. The three
 starter tasks (add a unit test, fix a lint issue, a small feature with a CHANGELOG line) are generic: change their
@@ -100,13 +115,23 @@ starter tasks, then grow.
   not create worktrees or branches in your repository. Uncommitted changes are not part of the bench.
 - The clones have no remote, so no run can push. The bench never touches remotes.
 - The out directory must be outside any git repository, so the agents do not read another project's guidance.
+  It must not contain the project. A non-empty directory is accepted only when the bench made it: the bench writes
+  the marker file `.agentic-bench-out` and removes folders only below a directory with that marker.
 - Agent CLIs run headless as in the SDLC benchmark; the agentic variant keeps the gate hooks and guards.
 
 ## Read the results
 
 The out directory holds `report.md`, `report.json`, `plan.json`, and per run `runs/<host>-<task>-<variant>-r<n>/`
-with `result.json`, `trace.jsonl`, and `diff.patch`. A second call with the same `--out` skips completed runs;
-a changed task runs again.
+with `result.json`, `trace.jsonl`, and `diff.patch`. A second call with the same `--out` skips completed runs.
+
+The bench key in the report header names what the runs depend on: `HEAD`, the committed `.agentic.json`, the
+agentic version, the install mode, `setup`, and the tasks file location. A run also depends on its task, the agent
+command, and the time cap. When any of these changes, the variants are built again and the affected runs run again.
+
+Harness errors (a host crash, a quota stop, untrusted Codex hooks, a grading error) are not in n. The report counts
+them per variant. When the counts differ between the variants, the Difference section warns that the comparison
+can be biased. A grading error keeps the run's tokens and cost and is not run again, because the agent run was
+paid.
 
 The report has a summary per host and variant (pass rate and gate acceptance with a 95% Wilson interval), the
 difference "agentic minus plain" in percentage points, a table per task, and one row per run.
@@ -120,7 +145,9 @@ the interval.
 
 - A small sample: at most 5 runs per task. It is a check on your code, not a statistic.
 - The copy has only tracked files at `HEAD`: no `.env`, no installed dependencies (use `setup`), no submodule
-  content, no Git LFS objects.
+  content, no Git LFS objects, and no git history.
+- The plain variant removes agentic files that the committed manifest lists. Merged configs in other formats
+  than JSON and TOML stay as they are.
 - Claude runs with the SDLC benchmark's tool allowlist (`python`, `node`, `npm`, `pytest`, `ruff`, `make`, `git`,
   and a few more). An agent that needs another tool, such as `cargo` or `go`, can fail on permissions in both
   variants; wrap it in `make` targets or use `--agent-cmd`.

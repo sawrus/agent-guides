@@ -15,4 +15,4 @@ exclude = [
   "reports/**",
 ]
 # A change that only edits the version line (the release policy bumps it in every PR) is not code.
-version_files = ["Cargo.toml", "package.json"]
+version_files = ["Cargo.toml", "package.json", "plugins/agentic-gate/.claude-plugin/plugin.json"]

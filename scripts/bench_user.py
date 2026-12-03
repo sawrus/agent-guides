@@ -36,7 +36,11 @@ CUSTOM = 'custom'
 AUTHOR = ['-c', 'user.name=Agentic Bench', '-c', 'user.email=bench@localhost', '-c', 'commit.gpgsign=false']
 DEFAULT_SELECTION = ('software', 'software.backend,software.general')
 COMMAND_SECONDS = 600
+# Runs that are not agent outcomes: not in n, counted per variant. `grading_error` is not retried (the run was paid).
+ERRORS = (*RETRY_STATUSES, 'grading_error')
 IGNORED = ('.agentic/', '.agentic-backups/', '.agentic-blackbox/')
+# Hook commands of agentic runtimes (gate, JEV, notifications) run files under `.agent/`.
+AGENTIC_COMMAND = '.agent/'
 
 
 def git(project, *args, check=True):
@@ -66,44 +70,184 @@ def run_shell(command, cwd, seconds=COMMAND_SECONDS):
     return result.returncode == 0, (result.stdout + result.stderr)[-600:]
 
 
+class BenchError(Exception):
+    """A setup problem with a one-line message for the user (no traceback)."""
+
+
+OUT_MARKER = '.agentic-bench-out'
+
+
+def safe_rmtree(path, out):
+    """Remove `path` only when it lies inside a bench-created out directory (it has the marker file)."""
+    path, out = Path(path).resolve(), Path(out).resolve()
+    if not (out / OUT_MARKER).is_file() or out not in path.parents:
+        raise BenchError(f'refusing to remove {path}: not inside a bench out directory')
+    if path.exists():
+        shutil.rmtree(path)
+
+
+def head_file(plan, rel):
+    """Text of `rel` at the user's HEAD, or None."""
+    result = subprocess.run(['git', '-C', plan['project'], 'show', f"{plan['head']}:{rel}"], capture_output=True,
+                            text=True)
+    return result.stdout if result.returncode == 0 else None
+
+
 def clone_head(plan, target):
-    """A clean clone of the user's HEAD commit: no untracked files, no remote, no hooks of the user."""
-    if target.exists():
-        shutil.rmtree(target)
-    subprocess.run(['git', 'clone', '-q', '--no-hardlinks', '--no-checkout', plan['project'], str(target)],
-                   check=True, capture_output=True)
+    """A clean checkout of the user's HEAD commit: no untracked files, no remote, no hooks of the user."""
+    safe_rmtree(target, plan['out'])
+    result = subprocess.run(['git', 'clone', '-q', '--no-hardlinks', '--no-checkout', plan['project'], str(target)],
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise BenchError(f'git clone of {plan["project"]} failed: {result.stderr.strip()[-300:]}')
     git(target, 'checkout', '-q', '--detach', plan['head'])
     git(target, 'remote', 'remove', 'origin', check=False)
+
+
+def fresh_history(project, message):
+    """Replace the history with one commit of the current tree, so no variant can read the other's commits."""
+    shutil.rmtree(project / '.git')
+    git(project, 'init', '-q')
     # Runtime folders (gate records, install backups) never enter a commit, also in a project that does not
     # ignore them itself.
-    with open(target / '.git/info/exclude', 'a') as handle:
+    with open(project / '.git/info/exclude', 'a') as handle:
         handle.write(''.join(f'/{p}\n' for p in IGNORED))
+    git(project, 'add', '-A')
+    git(project, *AUTHOR, 'commit', '-q', '--no-verify', '--allow-empty', '-m', message)
 
 
-def strip_agentic(project):
-    """Plain variant: delete the files that a committed `.agentic.json` manages, and the manifest itself."""
-    manifest = project / '.agentic.json'
-    if not manifest.is_file():
-        return []
+def inside(project, rel):
+    """`project / rel` when `rel` is a relative path that stays inside `project` (no symlink escapes), else None."""
+    if not rel or not isinstance(rel, str) or Path(rel).is_absolute() or Path(rel).drive:
+        return None
+    root = Path(project).resolve()
+    path = Path(os.path.normpath(root / rel))
+    # The parent folders must not leave the project through `..` or a symlink; the file itself may be a symlink.
+    parent = path.parent.resolve()
+    return path if (parent == root or root in parent.parents) and path != root else None
+
+
+def json_without_agentic(data, owned):
+    """A merged JSON config minus agentic's parts: owned keys (JSON pointers) and hook commands that run an agentic
+    runtime under `.agent/`. Same key rules as src/upgrade_config.rs `remove_keys`."""
+    def remove(pointer):
+        parent, _, key = pointer.rpartition('/')
+        if pointer == '/plugin':
+            if isinstance(data.get('plugin'), list):
+                data['plugin'] = [p for p in data['plugin'] if p not in ('telegram-notification', 'agent-model-mapper')]
+            return
+        node = data
+        for part in [p for p in parent.split('/') if p]:
+            node = node.get(part.replace('~1', '/').replace('~0', '~')) if isinstance(node, dict) else None
+        if isinstance(node, dict):
+            node.pop(key.replace('~1', '/').replace('~0', '~'), None)
+            if not node and parent:
+                remove(parent)
+    for pointer in owned:
+        remove(pointer)
+    hooks = data.get('hooks')
+    if isinstance(hooks, dict):
+        for event in list(hooks):
+            groups = hooks[event] if isinstance(hooks[event], list) else []
+            for group in groups:
+                if isinstance(group, dict) and isinstance(group.get('hooks'), list):
+                    group['hooks'] = [h for h in group['hooks']
+                                      if AGENTIC_COMMAND not in str((h or {}).get('command', ''))]
+            hooks[event] = [g for g in groups if not (isinstance(g, dict) and g.get('hooks') == [])]
+            if not hooks[event]:
+                del hooks[event]
+        if not hooks:
+            del data['hooks']
+    return data
+
+
+def toml_without_keys(text, owned):
+    """TOML minus owned `section.field` keys and owned sections, as src/upgrade_config.rs `remove_keys`."""
+    section, out = '', []
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped.startswith('[') and stripped.endswith(']'):
+            section = stripped[1:-1]
+        field = f"{section}.{line.split('=', 1)[0].strip()}" if '=' in line else None
+        if section in owned or (field and field in owned):
+            continue
+        out.append(line)
+    return ''.join(out)
+
+
+def strip_agentic(project, manifest_text):
+    """Plain variant: remove what the committed `.agentic.json` manages. Whole files go; merged configs
+    (marker `config`) keep the user's content minus agentic's keys and hooks. Paths outside the project (global
+    configs, `..`) are never touched. Returns (removed, edited, kept) relative paths."""
+    removed, edited, kept = [], [], []
     try:
-        files = [entry.get('path') for entry in json.loads(manifest.read_text()).get('managed_files') or []]
-    except (ValueError, AttributeError):
-        files = []
-    removed = []
-    for rel in [*filter(None, files), '.agentic.json']:
-        path = project / rel
-        if path.is_file() or path.is_symlink():
-            path.unlink()
-            removed.append(rel)
-    return removed
+        manifest = json.loads(manifest_text) if manifest_text else {}
+    except ValueError:
+        manifest = {}
+    owned_keys = manifest.get('config_owned_keys') or {}
+    for entry in manifest.get('managed_files') or []:
+        rel = (entry or {}).get('path')
+        path = inside(project, rel)
+        if path is None or not (path.is_file() or path.is_symlink()):
+            continue
+        if entry.get('marker') == 'config' and not path.is_symlink():
+            owned = owned_keys.get(rel) or []
+            text = path.read_text(errors='replace')
+            if path.suffix == '.json':
+                try:
+                    data = json_without_agentic(json.loads(text), owned)
+                except (ValueError, AttributeError):
+                    kept.append(rel)
+                    continue
+                if data:
+                    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
+                    edited.append(rel)
+                else:
+                    path.unlink()
+                    removed.append(rel)
+            elif path.suffix == '.toml':
+                rest = toml_without_keys(text, owned)
+                if rest.strip():
+                    path.write_text(rest)
+                    edited.append(rel)
+                else:
+                    path.unlink()
+                    removed.append(rel)
+            else:
+                kept.append(rel)
+            continue
+        path.unlink()
+        removed.append(rel)
+    manifest_path = Path(project) / '.agentic.json'
+    if manifest_path.is_file():
+        manifest_path.unlink()
+        removed.append('.agentic.json')
+    return removed, edited, kept
+
+
+def isolated_home(plan):
+    """HOME and XDG dirs for the agentic install step, under the out directory: the install must not write global
+    configs (for example an MCP config in $HOME). The user's agentic settings and caches are copied in, so custom
+    profiles and skill-pack caches still resolve. Agent runs keep the real HOME (host CLI login)."""
+    home = Path(plan['out']) / 'install-home'
+    safe_rmtree(home, plan['out'])
+    real_home = Path.home()
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or real_home / '.config')
+    cache = Path(os.environ.get('XDG_CACHE_HOME') or real_home / '.cache')
+    for source, target in ((config / 'agentic', home / '.config/agentic'), (cache / 'agentic', home / '.cache/agentic')):
+        if source.is_dir():
+            shutil.copytree(source, target, symlinks=True)
+    (home / '.local/share').mkdir(parents=True, exist_ok=True)
+    return {'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config'), 'XDG_CACHE_HOME': str(home / '.cache'),
+            'XDG_DATA_HOME': str(home / '.local/share')}
 
 
 def install_agentic(plan, project):
-    """Agentic variant: the project's own selection (`.agentic.json` from the user's checkout), else a default."""
-    env = {**os.environ, 'AGENTIC_SKIP_BINARY_UPGRADE': '1', 'AGENTIC_UPDATE_CHECK': '0', 'AGENTIC_DOCTOR': '0'}
-    source = Path(plan['project']) / '.agentic.json'
-    if plan['install'] == 'config' and source.is_file():
-        shutil.copy2(source, project / '.agentic.json')
+    """Agentic variant: the selection of the `.agentic.json` committed at HEAD (already in the checkout), else a
+    default install. Runs with an isolated HOME (see isolated_home)."""
+    env = {**os.environ, **isolated_home(plan), 'AGENTIC_SKIP_BINARY_UPGRADE': '1', 'AGENTIC_UPDATE_CHECK': '0',
+           'AGENTIC_DOCTOR': '0'}
+    if plan['install'] == 'config' and (project / '.agentic.json').is_file():
         argv = ['upgrade', '--project-dir', str(project), '--force', '--no-doctor']
     else:
         hosts = [h for h in plan['hosts'] if h != CUSTOM] or ['claude']
@@ -111,30 +255,49 @@ def install_agentic(plan, project):
                 '--specializations', DEFAULT_SELECTION[1], '--no-doctor']
     result = subprocess.run([plan['agentic'], *argv], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
     if result.returncode:
-        raise RuntimeError('agentic install failed: ' + (result.stdout + result.stderr)[-400:])
+        tail = (result.stdout + result.stderr).strip().splitlines()[-1:] or ['no output']
+        raise BenchError(f'agentic {argv[0]} failed in the agentic variant: {tail[0][:300]}')
     shutil.rmtree(project / '.agentic-backups', ignore_errors=True)
 
 
+def variant_key(plan):
+    """What a variant template depends on: HEAD, the committed manifest, the agentic version, install mode, setup,
+    the excluded tasks file, the hosts. A change rebuilds the templates and reruns the runs (see task_hash)."""
+    data = [plan['head'], head_file(plan, '.agentic.json'), plan.get('agentic_version'), plan['install'],
+            plan.get('setup', []), plan.get('tasks_rel'), sorted(h for h in plan['hosts'] if h != CUSTOM)]
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def prepare_variant(plan, variant):
-    """Template project of a variant, built once per out directory and HEAD; runs copy it."""
+    """Template project of a variant, built once per out directory and key; runs copy it."""
     out = Path(plan['out'])
     template, record = out / 'variants' / variant, out / 'variants' / f'{variant}.json'
+    key = variant_key(plan)
     if record.is_file() and template.is_dir():
         saved = json.loads(record.read_text())
-        if saved.get('head') == plan['head'] and saved.get('setup') == plan.get('setup', []):
+        if saved.get('key') == key:
             return saved
+    (out / 'variants').mkdir(parents=True, exist_ok=True)
     clone_head(plan, template)
-    info = {'variant': variant, 'head': plan['head'], 'setup': plan.get('setup', [])}
+    info = {'variant': variant, 'head': plan['head'], 'key': key, 'setup': plan.get('setup', [])}
     if variant == 'plain':
-        info['removed'] = len(strip_agentic(template))
-        commit_all(template, 'bench: plain baseline')
+        removed, edited, kept = strip_agentic(template, head_file(plan, '.agentic.json'))
+        info |= {'removed': len(removed), 'edited': edited, 'kept': kept}
     else:
         install_agentic(plan, template)
-        commit_all(template, 'bench: agentic install')
+    # The tasks file holds the acceptance checks; no agent may read it.
+    for rel in ('.agentic/bench', plan.get('tasks_rel')):
+        path = inside(template, rel) if rel else None
+        if path and path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        elif path and (path.exists() or path.is_symlink()):
+            path.unlink()
+    fresh_history(template, f'bench: {variant} baseline')
     for command in plan.get('setup', []):
         passed, log = run_shell(command, template)
         if not passed:
-            raise RuntimeError(f'setup command failed in {variant}: {command}: {log[-300:]}')
+            last = (log.strip().splitlines() or ['no output'])[-1]
+            raise BenchError(f'setup command `{command}` failed in the {variant} variant: {last[:300]}')
     commit_all(template, 'bench: setup')
     info['base'] = git(template, 'rev-parse', 'HEAD').strip()
     record.write_text(json.dumps(info, indent=2) + '\n')
@@ -189,8 +352,24 @@ def run_gate(plan, project, start):
 
 
 def task_hash(task, plan):
-    data = json.dumps([task, plan.get('setup', []), plan['head'], plan.get('agent_cmd')], sort_keys=True)
+    """Resume key of a run: the task, the variant key (HEAD, manifest, agentic version, install, setup), the agent
+    command, and the caps. A saved run with another hash runs again."""
+    data = json.dumps([task, plan.get('key') or variant_key(plan), plan.get('agent_cmd'), plan.get('seconds'),
+                       plan.get('cap')], sort_keys=True)
     return hashlib.sha256(data.encode()).hexdigest()[:16]
+
+
+def check_patterns(tasks):
+    """Every diff-check pattern compiles with Python `re` (the documented syntax); a list of error lines."""
+    errors = []
+    for task in tasks:
+        for key in ('diff_contains', 'diff_excludes', 'changed', 'unchanged'):
+            for pattern in task.get(key) or []:
+                try:
+                    re.compile(pattern)
+                except re.error as error:
+                    errors.append(f"task '{task.get('id')}': {key}: bad regular expression '{pattern}': {error}")
+    return errors
 
 
 def cell_name(host, task_id, variant, run):
@@ -209,8 +388,7 @@ def run_cell(plan, host, task, variant, run, template):
     cell.mkdir(parents=True, exist_ok=True)
     # One stable path per host and variant, as in the SDLC benchmark: Codex trusts hooks per absolute path.
     project = out / 'work' / f'{host}-{variant}'
-    if project.exists():
-        shutil.rmtree(project)
+    safe_rmtree(project, out)
     shutil.copytree(template, project, symlinks=True)
     forget_host_state(host, project)
     start = git(project, 'rev-parse', 'HEAD').strip()
@@ -229,33 +407,41 @@ def run_cell(plan, host, task, variant, run, template):
         return write_result(cell, base | {'status': 'harness_error', 'exit': session['exit'],
                                           'reason': f'host produced no token usage (exit {session["exit"]})',
                                           'elapsed_s': session['elapsed_s']})
-    stop_gate = gate_record(project)  # the Stop hook's verdict (agentic variant), before CI overwrites it
-    commit_all(project, 'bench: agent result')
-    verdict, diff = grade(task, project, start)
-    (cell / 'diff.patch').write_text(diff)
-    gate = run_gate(plan, project, start)
     tokens = None
     if host != CUSTOM:
         tokens = {'uncached': sum(r['uncached'] for r in measured), 'cached': sum(r['cached'] for r in measured),
                   'output': sum(r.get('output') or 0 for r in measured),
                   'complete': len(measured) == len(rows) and bool(rows), 'agents': rows}
+    # The agent run is paid: from here on, every failure still writes its tokens and cost.
+    paid = base | {'cap': session['cap'], 'exit': session['exit'], 'turns': session['turns'],
+                   'elapsed_s': session['elapsed_s'], 'tokens': tokens,
+                   'cost_usd': bench_sdlc.claude_cost(session['trace']) if host == 'claude' else None}
+    try:
+        stop_gate = gate_record(project)  # the Stop hook's verdict (agentic variant), before CI overwrites it
+        commit_all(project, 'bench: agent result')
+        verdict, diff = grade(task, project, start)
+        (cell / 'diff.patch').write_text(diff)
+        gate = run_gate(plan, project, start)
+    except Exception as error:  # noqa: BLE001 - keep the paid run's record whatever grading hit
+        return write_result(cell, paid | {'status': 'grading_error', 'reason': f'{type(error).__name__}: {error}'[:400]})
     status = 'passed' if verdict['passed'] else (session['cap'] or 'failed')
-    result = base | {'status': status, 'cap': session['cap'], 'exit': session['exit'], 'turns': session['turns'],
-                     'elapsed_s': session['elapsed_s'], 'acceptance': verdict, 'gate': gate, 'stop_gate': stop_gate,
+    result = paid | {'status': status, 'acceptance': verdict, 'gate': gate, 'stop_gate': stop_gate,
                      'verified_after_edit': bench_sdlc.verified_after_edit(session['events']),
-                     'subagents': sum(1 for kind, _ in session['events'] if kind == 'spawn'), 'tokens': tokens,
-                     'cost_usd': bench_sdlc.claude_cost(session['trace']) if host == 'claude' else None}
+                     'subagents': sum(1 for kind, _ in session['events'] if kind == 'spawn')}
     forget_host_state(host, project)
     return write_result(cell, result)
 
 
 def run(plan):
+    errors = check_patterns(plan['tasks'])
+    if errors:
+        raise BenchError('; '.join(errors))
     out = Path(plan['out'])
     templates = {}
     for variant in VARIANTS:
         info = prepare_variant(plan, variant)
         templates[variant] = out / 'variants' / variant
-        print(json.dumps({'variant': variant, 'base': info['base'][:12]}), flush=True)
+        print(json.dumps({'variant': variant, 'base': info['base'][:12], 'key': info['key']}), flush=True)
     bench_sdlc.pilot_jev.RUN_UNCACHED_TOKENS = plan.get('cap') or bench_sdlc.RUN_UNCACHED_TOKENS
     cells = [(h, t, v, r) for h in plan['hosts'] for t in plan['tasks'] for v in VARIANTS
              for r in range(1, plan['runs'] + 1)]
@@ -272,10 +458,11 @@ def run(plan):
                 continue  # never repeat a completed run for a preferred result
         try:
             result = run_cell(plan, host, task, variant, run_no, templates[variant])
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        except Exception as error:  # noqa: BLE001 - one broken run must not stop the others
             result = write_result(out / 'runs' / cell_name(host, task['id'], variant, run_no),
                                   {'host': host, 'task': task['id'], 'variant': variant, 'run': run_no,
-                                   'hash': task_hash(task, plan), 'status': 'harness_error', 'reason': str(error)[-400:]})
+                                   'hash': task_hash(task, plan), 'status': 'harness_error',
+                                   'reason': f'{type(error).__name__}: {error}'[-400:]})
         print(json.dumps({k: result.get(k) for k in ('host', 'task', 'variant', 'run', 'status', 'elapsed_s')}
                          | {'gate': (result.get('gate') or {}).get('reason_code')}), flush=True)
         if result.get('status') == 'quota_exhausted':
@@ -298,8 +485,8 @@ def summarize(cells, prices):
     rows = []
     for host in sorted({c['host'] for c in cells}):
         for variant in VARIANTS:
-            group = [c for c in cells if c['host'] == host and c['variant'] == variant and c['status'] not in RETRY_STATUSES]
-            errors = sum(c['host'] == host and c['variant'] == variant and c['status'] in RETRY_STATUSES for c in cells)
+            group = [c for c in cells if c['host'] == host and c['variant'] == variant and c['status'] not in ERRORS]
+            errors = sum(c['host'] == host and c['variant'] == variant and c['status'] in ERRORS for c in cells)
             passed = sum(c['status'] == 'passed' for c in group)
             known_gate = [c['gate']['accepted'] for c in group if (c.get('gate') or {}).get('accepted') is not None]
             costs = [estimated_cost(c, prices) if c.get('tokens') else None for c in group]
@@ -315,7 +502,8 @@ def summarize(cells, prices):
                 'cost_total': sum(costs) if known_cost else None,
                 'cost_per_pass': sum(costs) / passed if known_cost and passed else None,
                 'elapsed_median': statistics.median([c.get('elapsed_s') or 0 for c in group]) if group else None,
-                'harness_errors': errors})
+                'harness_errors': errors,
+                'error_rate': errors / (errors + len(group)) if errors + len(group) else None})
     return rows
 
 
@@ -325,9 +513,15 @@ def compare(rows):
     for host in sorted({r['host'] for r in rows}):
         plain = next(r for r in rows if r['host'] == host and r['variant'] == 'plain')
         agentic = next(r for r in rows if r['host'] == host and r['variant'] == 'agentic')
+        # Errors drop runs from n. When they hit one variant more, the remaining runs are no longer comparable.
+        errors_differ = plain['harness_errors'] != agentic['harness_errors']
+        warning = (f"Harness errors differ between variants (plain {plain['harness_errors']}, agentic "
+                   f"{agentic['harness_errors']}): the comparison can be biased; read runs/*/result.json. "
+                   if errors_differ else '')
         if not plain['n'] or not agentic['n']:
             result.append({'host': host, 'pass_delta': None, 'gate_delta': None, 'overlap': None,
-                           'verdict': 'No completed runs in one of the variants: no comparison.'})
+                           'errors_differ': errors_differ,
+                           'verdict': warning + 'No completed runs in one of the variants: no comparison.'})
             continue
         delta = agentic['pass_rate'] - plain['pass_rate']
         gate_delta = (agentic['gate_rate'] - plain['gate_rate']
@@ -340,7 +534,7 @@ def compare(rows):
         else:
             verdict = f"The 95% intervals do not overlap: {'agentic' if delta > 0 else 'plain'} passed more often."
         result.append({'host': host, 'pass_delta': delta, 'gate_delta': gate_delta, 'overlap': overlap,
-                       'verdict': verdict})
+                       'errors_differ': errors_differ, 'verdict': warning + verdict})
     return result
 
 
@@ -374,7 +568,9 @@ def report(plan, out):
     money = (lambda v: '' if v is None else f'{v:.3f}')
     lines = [f"# agentic bench: {Path(plan['project']).name}", '',
              f"HEAD `{plan['head'][:12]}`, {time.strftime('%Y-%m-%d')}, hosts {', '.join(plan['hosts'])}, "
-             f"{tasks} task(s) x {runs} run(s) per variant.", '',
+             f"{tasks} task(s) x {runs} run(s) per variant. Bench key `{plan.get('key') or variant_key(plan)}` "
+             f"(HEAD, committed `.agentic.json`, agentic {plan.get('agentic_version') or 'unknown'}, install, setup).",
+             '',
              '## Summary', '',
              '| Host | Variant | Passed | Pass rate (95% CI) | Gate accepted (95% CI) | Stop gate accepted | '
              'Tokens, median (IQR) | Cost $ | Cost per pass $ | Median time s | Harness errors |',
@@ -395,7 +591,7 @@ def report(plan, out):
             counts = []
             for variant in VARIANTS:
                 group = [c for c in cells if c['host'] == host and c['task'] == task['id'] and c['variant'] == variant
-                         and c['status'] not in RETRY_STATUSES]
+                         and c['status'] not in ERRORS]
                 counts.append(f"{sum(c['status'] == 'passed' for c in group)}/{len(group)}" if group else '')
             lines.append(f"| {host} | {task['id']} | {counts[0]} | {counts[1]} |")
     lines += ['', '## Runs', '', '| Host | Task | Variant | Run | Status | Gate | Tokens | Cost $ | Time s | Failed checks |',
@@ -417,13 +613,15 @@ def report(plan, out):
               '- Passed: every acceptance command exits 0 and every diff check holds. Gate accepted: '
               '`agentic gate --ci --base <start>` accepted the committed result (same rules in both variants). '
               'Stop gate: the verdict of the gate hook during the agentic run (n/a in plain).',
+              '- Harness errors (host crash, quota, untrusted hooks, grading error) are not in n. They are counted per '
+              'variant; when the counts differ, the Difference section says so.',
               '- Tokens include the guidance that the agentic variant loads. Cost comes from the host CLI (Claude) '
               'or from API-equivalent prices; empty when unknown.',
               '- The tasks are yours. A different task set can give a different answer.']
     markdown = '\n'.join(lines) + '\n'
     (Path(out) / 'report.md').write_text(markdown)
     (Path(out) / 'report.json').write_text(json.dumps(
-        {'project': plan['project'], 'head': plan['head'], 'hosts': plan['hosts'], 'runs': runs,
+        {'project': plan['project'], 'head': plan['head'], 'key': plan.get('key'), 'hosts': plan['hosts'], 'runs': runs,
          'tasks': [t['id'] for t in plan['tasks']], 'summary': rows, 'difference': deltas, 'cells': cells},
         ensure_ascii=False, indent=2) + '\n')
     return markdown
@@ -435,9 +633,14 @@ def main():
     parser.add_argument('--report-only', action='store_true', help='Write the report from saved runs; no agent runs')
     args = parser.parse_args()
     plan = json.loads(args.plan.read_text())
-    if not args.report_only:
-        run(plan)
-    print(report(plan, plan['out']))
+    try:
+        plan['key'] = variant_key(plan)
+        if not args.report_only:
+            run(plan)
+        print(report(plan, plan['out']))
+    except (BenchError, OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
+        print(f'[bench] error: {error}', file=sys.stderr)
+        return 2
     print(f"[bench] report: {Path(plan['out']) / 'report.md'}", file=sys.stderr)
     return 0
 
