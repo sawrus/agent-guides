@@ -473,6 +473,44 @@ fn report_summarizes_records() {
         .code(2);
 }
 
+/// `last.json` and `history.jsonl` hold the same record: it counts once (docs/team-report.md).
+#[test]
+fn report_reads_history_and_dedupes_by_record_id() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let gate_dir = project.path().join(".agentic/gate");
+    std::fs::create_dir_all(&gate_dir).unwrap();
+    let rec = |id: &str, agent: Value, accepted: bool, reason: &str| {
+        json!({"schema_version":1,"record_id":id,"mode":"stop","time_utc":"2026-11-02T10:00:00Z",
+               "host":"claude","agent":agent,"reason_code":reason,"accepted":accepted,"findings":[]})
+    };
+    let first = rec("id-1", json!("claude"), true, "checks_passed");
+    let last = rec("id-2", json!("claude"), false, "checks_failed");
+    let lines = format!(
+        "{first}\n\nnot json\n{last}\n{}\n",
+        rec("id-3", Value::Null, true, "no_changes")
+    );
+    std::fs::write(gate_dir.join("history.jsonl"), lines).unwrap();
+    std::fs::write(gate_dir.join("last.json"), last.to_string()).unwrap();
+    std::fs::write(gate_dir.join("state.json"), r#"{"s":{"blocks":1}}"#).unwrap();
+    let out = agentic(home.path())
+        .current_dir(project.path())
+        .args(["report", "--format", "json"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("history.jsonl:3"))
+        .stderr(predicate::str::contains("state.json").not())
+        .get_output()
+        .stdout
+        .clone();
+    let r: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(r["records"], json!(3));
+    assert_eq!(r["duplicates"], json!(1));
+    assert_eq!(r["skipped"], json!(1));
+    assert_eq!(r["by_agent"]["claude"], json!(2));
+    assert_eq!(r["by_agent"]["unknown"], json!(1));
+}
+
 #[test]
 fn unknown_command_exits_1() {
     let home = tempfile::tempdir().unwrap();

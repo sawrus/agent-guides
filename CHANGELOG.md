@@ -7,8 +7,15 @@
   `agentic gate --ci` and `.agentic/gate/last.json` files) and prints totals, the acceptance rate, counts by
   reason code, mode, host, and CI provider, the top finding codes, and the newest not accepted records with the
   change id and run URL. It skips files that are not gate records and records with an unknown `schema_version`
-  (with a warning). It is read-only and uses no network. The record format does not change. See
-  `docs/team-report.md`.
+  (with a warning). It is read-only and uses no network. See `docs/team-report.md`.
+- The report shows which agent fails the gate: a `by_agent` table. The CI gate now fills `agent` (and `host` for
+  Claude, Codex, and Copilot) from the bot login of the pull request author or run actor, `Co-Authored-By` and
+  `Generated with Claude Code` trailers in the changed commits, and the source branch prefix (`copilot/`,
+  `codex/`, `claude/`, `cursor/`, `gemini/`). The new key `agent_evidence` lists the rules that matched. With no
+  match `agent` stays `null`; the gate never guesses a person. Stop records set `agent` to the host.
+- Every record has a new `record_id` (UUID). Each Stop also appends its record to `.agentic/gate/history.jsonl`
+  (newest 1000 records, at most 1 MB), so a lead can see more than the last stop. `agentic report` reads `.jsonl`
+  files and counts a record once by `record_id`. All new keys are optional; `schema_version` stays `1`.
 
 ## v17.3.0
 

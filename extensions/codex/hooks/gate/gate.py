@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 RUNTIME_DIRS = ('.agentic/', '.agentic-blackbox/', '.reviews/', '.git/')
 NOT_SOURCE = re.compile(r'(^|/)(tests?|docs?)/|(^|/)test_[^/]*$|_test\.\w+$|\.md$|^CHANGELOG')
@@ -43,6 +44,8 @@ FORCE_PUSH = re.compile(r'\bgit\s+push\b.*(\s--force(?!-with-lease)\b|\s-f\b)')
 RECURSIVE_RM = re.compile(r'\brm\s+(-\w*r\w*f\w*|-\w*f\w*r\w*|--recursive)\b')
 CHECK_TIMEOUT = 600
 SCHEMA_VERSION = 1
+HISTORY_MAX_LINES = 1000
+HISTORY_MAX_BYTES = 1_000_000
 STOP_REUSE_SECONDS = float(os.environ.get('AGENTIC_GATE_STOP_REUSE_SECONDS') or 10)  # tests set 0
 STOP_LOCK_SECONDS = 960  # longer than the 900 s Stop hook timeout: an older lock is stale
 STOP_LOCK_WAIT_SECONDS = 300  # a live owner: wait this long, then run without the lock
@@ -197,6 +200,28 @@ def save(project, name, data):
         pass
 
 
+def append_history(project, record):
+    """Append the record as one JSON line to `.agentic/gate/history.jsonl` and keep the newest lines within
+    HISTORY_MAX_LINES and HISTORY_MAX_BYTES. The caller holds the stop lock. Never raises."""
+    path = project / '.agentic/gate/history.jsonl'
+    line = json.dumps(record, ensure_ascii=False, separators=(',', ':'))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            lines = [item for item in path.read_text(encoding='utf-8').splitlines() if item.strip()]
+        except (OSError, ValueError):
+            lines = []
+        lines.append(line)
+        lines = lines[-HISTORY_MAX_LINES:]
+        while len(lines) > 1 and sum(len(item.encode('utf-8')) + 1 for item in lines) > HISTORY_MAX_BYTES:
+            lines.pop(0)
+        temp = path.with_name(path.name + '.tmp')
+        temp.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        os.replace(temp, path)
+    except OSError:
+        pass
+
+
 def git_head(project):
     try:
         result = subprocess.run(['git', '-C', str(project), 'rev-parse', '--verify', '-q', 'HEAD'],
@@ -221,9 +246,10 @@ def manifest_info(project):
 
 def record_base(mode, host=None):
     """Fields every gate record starts with (record schema in docs/gate-ci.md)."""
-    return {'schema_version': SCHEMA_VERSION, 'mode': mode, 'time': time.strftime('%Y-%m-%dT%H:%M:%S'),
+    return {'schema_version': SCHEMA_VERSION, 'record_id': str(uuid.uuid4()), 'mode': mode,
+            'time': time.strftime('%Y-%m-%dT%H:%M:%S'),
             'time_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'session': None, 'host': host,
-            'agent': None, 'agentic_version': os.environ.get('AGENTIC_RUNTIME_VERSION') or None, 'findings': [],
+            'agent': None, 'agent_evidence': [], 'agentic_version': os.environ.get('AGENTIC_RUNTIME_VERSION') or None, 'findings': [],
             'ci': None}
 
 
@@ -388,7 +414,10 @@ def stop_once(project, payload, host=None):
         record['blocks'] = 0
     state[session] = record
     save(project, 'state.json', state)
+    if host:
+        evidence['agent'], evidence['agent_evidence'] = host, [f'hook:{host}']
     save(project, 'last.json', evidence)
+    append_history(project, evidence)
     if reason:
         return {'decision': 'block', 'reason': reason}
     if not evidence['accepted'] and host == 'claude':
@@ -635,11 +664,64 @@ def docs_findings(project, config, merge_base, files):
     return found[:50]
 
 
+# Agent attribution in CI mode: evidence from commit trailers, the branch name, and the bot login. A guess is
+# listed in `agent_evidence`; with no evidence `agent` stays null. A person is never guessed.
+AGENT_NAMES = (('claude', r'claude|anthropic'), ('copilot', r'copilot'), ('codex', r'codex|openai'),
+               ('cursor', r'cursor'), ('gemini', r'gemini'))
+AGENT_HOSTS = ('claude', 'codex', 'copilot')  # agents that are also gate hosts
+BRANCH_PREFIXES = ('copilot/', 'codex/', 'claude/', 'cursor/', 'gemini/')
+BOT_LOGINS = (('copilot', r'^copilot(\[bot\])?$|^copilot-swe-agent(\[bot\])?$'), ('claude', r'^claude(\[bot\])?$'),
+              ('codex', r'^chatgpt-codex-connector(\[bot\])?$|^codex(\[bot\])?$'),
+              ('cursor', r'^cursor(agent)?(\[bot\])?$'))
+
+
+def agent_from_text(text):
+    return next((name for name, pattern in AGENT_NAMES if re.search(pattern, text, re.I)), None)
+
+
+def detect_agent(project, merge_base, env):
+    """(agent, host, evidence) for a change. Bot login wins over commit trailers, trailers over the branch name."""
+    bots, trailers, branches = [], [], []
+    logins = [env.get('GITLAB_USER_LOGIN') if env.get('GITLAB_CI') == 'true' else env.get('GITHUB_ACTOR')]
+    try:
+        event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
+        logins.insert(0, ((event.get('pull_request') or {}).get('user') or {}).get('login'))
+    except (KeyError, OSError, ValueError, AttributeError):
+        pass
+    for login in dict.fromkeys(item for item in logins if item):
+        for name, pattern in BOT_LOGINS:
+            if re.search(pattern, login, re.I):
+                bots.append((name, f'bot:{login}'))
+    log = git_out(project, 'log', '--format=%B', f'{merge_base}..HEAD') or ''
+    for line in log.splitlines():
+        text = line.strip()
+        if re.match(r'co-authored-by:', text, re.I):
+            name = agent_from_text(text)
+            if name:
+                trailers.append((name, f'trailer:co-authored-by:{name}'))
+        elif re.search(r'generated with .*claude code', text, re.I):
+            trailers.append(('claude', 'trailer:generated-with:claude-code'))
+    branch = env.get('GITHUB_HEAD_REF') or env.get('CI_MERGE_REQUEST_SOURCE_BRANCH_NAME') or ''
+    for prefix in BRANCH_PREFIXES:
+        if branch.lower().startswith(prefix):
+            branches.append((prefix[:-1], f'branch:{prefix}'))
+    found = bots + trailers + branches
+    if not found:
+        return None, None, []
+    agent = found[0][0]
+    evidence = list(dict.fromkeys(item for name, item in found if name == agent))
+    others = sorted({name for name, _ in found if name != agent})
+    if others:
+        evidence.append('conflict:' + ','.join(others))
+    return agent, (agent if agent in AGENT_HOSTS else None), evidence
+
+
 def ci_record(project, base=None, commands=None, env=None):
     """Run the gate on the diff from the merge base of `base` to HEAD; return the record. GateError on setup errors."""
     project = Path(project)
     config = settings(project)
     ci_config = config.get('ci') if isinstance(config.get('ci'), dict) else {}
+    env = os.environ if env is None else env
     context = ci_context(env)
     base_ref, merge_base = resolve_base(project, base, context)
     files = diff_files(project, merge_base)
@@ -652,6 +734,7 @@ def ci_record(project, base=None, commands=None, env=None):
                     'head_sha': record['head'], 'change_id': context['change_id'],
                     'target_branch': context['target_branch'], 'repository': context['repository'],
                     'run_url': context['run_url'], 'actor': context['actor']}
+    record['agent'], record['host'], record['agent_evidence'] = detect_agent(project, merge_base, env)
     findings = secret_findings(files, added, ci_config.get('secret_ignore') or [])
     if commands is None:
         commands = ci_config['commands'] if isinstance(ci_config.get('commands'), list) else config['commands']

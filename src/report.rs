@@ -4,7 +4,7 @@
 
 use crate::ui;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const DEFAULT_DIR: &str = ".agentic/gate";
@@ -27,6 +27,7 @@ pub struct Failure {
     pub reason_code: String,
     pub mode: String,
     pub host: Option<String>,
+    pub agent: Option<String>,
     pub provider: Option<String>,
     pub repository: Option<String>,
     pub change_id: Option<i64>,
@@ -41,11 +42,14 @@ pub struct Report {
     pub by_reason: BTreeMap<String, usize>,
     pub by_mode: BTreeMap<String, usize>,
     pub by_host: BTreeMap<String, usize>,
+    pub by_agent: BTreeMap<String, usize>,
     pub by_provider: BTreeMap<String, usize>,
     pub findings: BTreeMap<String, usize>,
     pub failures: Vec<Failure>,
     pub skipped: usize,
     pub filtered: usize,
+    pub duplicates: usize,
+    seen: HashSet<String>,
 }
 
 fn str_of(v: &Value, key: &str) -> Option<String> {
@@ -85,6 +89,13 @@ fn count(map: &mut BTreeMap<String, usize>, key: Option<String>, unknown: &str) 
 impl Report {
     /// Add one record. `since` is a date or datetime prefix; older records are filtered out.
     pub fn add(&mut self, v: &Value, since: Option<&str>) {
+        // The same record can come from last.json and history.jsonl: count it once.
+        if let Some(id) = str_of(v, "record_id") {
+            if !self.seen.insert(id) {
+                self.duplicates += 1;
+                return;
+            }
+        }
         let time = record_time(v);
         if let Some(since) = since {
             if time.is_empty() || time.as_str() < since {
@@ -103,6 +114,7 @@ impl Report {
         count(&mut self.by_reason, Some(reason.clone()), "unknown");
         count(&mut self.by_mode, str_of(v, "mode"), "stop");
         count(&mut self.by_host, str_of(v, "host"), "unknown");
+        count(&mut self.by_agent, str_of(v, "agent"), "unknown");
         if ci.is_some() {
             count(&mut self.by_provider, provider.clone(), "other");
         }
@@ -117,6 +129,7 @@ impl Report {
                 reason_code: reason,
                 mode: str_of(v, "mode").unwrap_or_else(|| "stop".into()),
                 host: str_of(v, "host"),
+                agent: str_of(v, "agent"),
                 provider,
                 repository: ci.and_then(|c| str_of(c, "repository")),
                 change_id: ci.and_then(|c| c.get("change_id")).and_then(Value::as_i64),
@@ -167,7 +180,7 @@ impl Report {
             .map(|f| {
                 json!({
                     "time": f.time, "reason_code": f.reason_code, "mode": f.mode,
-                    "host": f.host, "provider": f.provider, "repository": f.repository,
+                    "host": f.host, "agent": f.agent, "provider": f.provider, "repository": f.repository,
                     "change_id": f.change_id, "run_url": f.run_url, "head": f.head,
                 })
             })
@@ -178,10 +191,12 @@ impl Report {
             "not_accepted": self.records - self.accepted,
             "acceptance_rate": (self.rate() * 10.0).round() / 10.0,
             "skipped": self.skipped,
+            "duplicates": self.duplicates,
             "filtered_by_since": self.filtered,
             "by_reason_code": table(&self.by_reason),
             "by_mode": table(&self.by_mode),
             "by_host": table(&self.by_host),
+            "by_agent": table(&self.by_agent),
             "by_ci_provider": table(&self.by_provider),
             "top_findings": top,
             "newest_not_accepted": failures,
@@ -200,6 +215,12 @@ impl Report {
         if self.skipped > 0 {
             out.push_str(&format!("- Skipped files: {}\n", self.skipped));
         }
+        if self.duplicates > 0 {
+            out.push_str(&format!(
+                "- Duplicate records ignored: {}\n",
+                self.duplicates
+            ));
+        }
         if self.filtered > 0 {
             out.push_str(&format!("- Older than `--since`: {}\n", self.filtered));
         }
@@ -217,6 +238,7 @@ impl Report {
         table(&mut out, "By reason", "Reason code", &self.by_reason);
         table(&mut out, "By mode", "Mode", &self.by_mode);
         table(&mut out, "By host", "Host", &self.by_host);
+        table(&mut out, "By agent", "Agent", &self.by_agent);
         table(&mut out, "By CI provider", "Provider", &self.by_provider);
         if !self.findings.is_empty() {
             out.push_str("\n## Top findings\n\n| Finding code | Count |\n|---|---:|\n");
@@ -228,7 +250,7 @@ impl Report {
         if !failures.is_empty() {
             out.push_str(&format!("\n## Newest not accepted (up to {newest})\n\n"));
             out.push_str(
-                "| Time (UTC) | Reason | Mode | Where | Change | Link |\n|---|---|---|---|---|---|\n",
+                "| Time (UTC) | Reason | Mode | Agent | Where | Change | Link |\n|---|---|---|---|---|---|---|\n",
             );
             for f in failures {
                 let place = f
@@ -242,10 +264,11 @@ impl Report {
                     _ => "-".into(),
                 };
                 out.push_str(&format!(
-                    "| {} | `{}` | {} | {} | {} | {} |\n",
+                    "| {} | `{}` | {} | {} | {} | {} | {} |\n",
                     if f.time.is_empty() { "-" } else { &f.time },
                     f.reason_code,
                     f.mode,
+                    f.agent.as_deref().unwrap_or("unknown"),
                     place,
                     change,
                     f.run_url.as_deref().unwrap_or("-")
@@ -266,7 +289,7 @@ fn collect_files(path: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
             // file_type() does not follow symlinks: no loops.
             if e.file_type()?.is_dir() {
                 collect_files(&p, out)?;
-            } else if p.extension().is_some_and(|x| x == "json") {
+            } else if p.extension().is_some_and(|x| x == "json" || x == "jsonl") {
                 out.push(p);
             }
         }
@@ -342,7 +365,10 @@ pub fn parse_args(rest: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-/// Read the records under the paths. Warnings go to `warn`.
+/// Files of the gate folder that are state, not records. They are skipped without a warning.
+const STATE_FILES: [&str; 2] = ["state.json", "baseline.json"];
+
+/// Read the records under the paths. Warnings go to `warn`. A `.jsonl` file holds one record per line.
 pub fn build(o: &Options, warn: &mut dyn FnMut(&str)) -> std::io::Result<Report> {
     let mut files = Vec::new();
     for p in &o.paths {
@@ -350,6 +376,10 @@ pub fn build(o: &Options, warn: &mut dyn FnMut(&str)) -> std::io::Result<Report>
     }
     let mut report = Report::default();
     for f in files {
+        let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if STATE_FILES.contains(&name) {
+            continue;
+        }
         let text = match std::fs::read_to_string(&f) {
             Ok(t) => t,
             Err(e) => {
@@ -358,22 +388,35 @@ pub fn build(o: &Options, warn: &mut dyn FnMut(&str)) -> std::io::Result<Report>
                 continue;
             }
         };
-        let v: Value = match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
-            Ok(v) => v,
-            Err(e) => {
-                warn(&format!("skip {}: not JSON ({e})", f.display()));
-                report.skipped += 1;
-                continue;
-            }
-        };
-        if !is_record(&v) {
-            warn(&format!("skip {}: not a gate record", f.display()));
-            report.skipped += 1;
-        } else if let Err(why) = check_schema(&v) {
-            warn(&format!("skip {}: {why}", f.display()));
-            report.skipped += 1;
+        let text = text.trim_start_matches('\u{feff}');
+        let lines = f.extension().is_some_and(|x| x == "jsonl");
+        let units: Vec<(String, &str)> = if lines {
+            text.lines()
+                .enumerate()
+                .filter(|(_, l)| !l.trim().is_empty())
+                .map(|(n, l)| (format!("{}:{}", f.display(), n + 1), l))
+                .collect()
         } else {
-            report.add(&v, o.since.as_deref());
+            vec![(f.display().to_string(), text)]
+        };
+        for (label, unit) in units {
+            let v: Value = match serde_json::from_str(unit) {
+                Ok(v) => v,
+                Err(e) => {
+                    warn(&format!("skip {label}: not JSON ({e})"));
+                    report.skipped += 1;
+                    continue;
+                }
+            };
+            if !is_record(&v) {
+                warn(&format!("skip {label}: not a gate record"));
+                report.skipped += 1;
+            } else if let Err(why) = check_schema(&v) {
+                warn(&format!("skip {label}: {why}"));
+                report.skipped += 1;
+            } else {
+                report.add(&v, o.since.as_deref());
+            }
         }
     }
     Ok(report)
@@ -510,5 +553,22 @@ mod tests {
         assert!(parse_args(&s(&["--format", "xml"])).is_err());
         assert!(parse_args(&s(&["--since", "yesterday"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
+    }
+
+    #[test]
+    fn dedupes_by_record_id_and_counts_agents() {
+        let mut r = Report::default();
+        let a = rec(
+            "checks_passed",
+            true,
+            json!({"record_id": "x1", "agent": "claude"}),
+        );
+        r.add(&a, None);
+        r.add(&a, None);
+        r.add(&rec("checks_passed", true, json!({})), None);
+        r.add(&rec("checks_passed", true, json!({})), None);
+        assert_eq!((r.records, r.duplicates), (3, 1));
+        assert_eq!(r.by_agent["claude"], 1);
+        assert_eq!(r.by_agent["unknown"], 2);
     }
 }
