@@ -171,6 +171,207 @@ class AcceptanceRecord(unittest.TestCase):
         self.assertEqual(json.loads(outputs[-1]), {'systemMessage': 'Agentic gate: NOT ACCEPTED (max_blocks)'})
 
 
+class RecordSchema(unittest.TestCase):
+    def test_stop_record_has_schema_fields(self):
+        root = project(RED, changelog=False)
+        (root / 'app.py').write_text('x = 2\n')
+        gate.stop(root, {'session_id': 's'}, 'codex')
+        record = last(root)
+        self.assertEqual((record['schema_version'], record['mode'], record['host'], record['ci']), (1, 'stop', 'codex', None))
+        self.assertEqual(record['findings'][0]['code'], 'checks_failed')
+        self.assertEqual(record['changed_count'], 1)
+        self.assertTrue(record['time_utc'].endswith('Z'))
+
+
+CI_KEYS = {'schema_version', 'mode', 'time', 'time_utc', 'session', 'host', 'agent', 'agentic_version', 'changed',
+           'changed_count', 'checks', 'head', 'pack_version', 'profile', 'findings', 'passed', 'accepted',
+           'reason_code', 'ci'}
+CI_FIELDS = {'provider', 'base_ref', 'base_sha', 'head_sha', 'change_id', 'target_branch', 'repository', 'run_url',
+             'actor'}
+
+
+def branch(makefile, changelog=True):
+    """A repository with `main` and a checked-out `feature` branch; commit changes with `commit()`."""
+    root = project(makefile, changelog)
+    subprocess.run(['git', 'branch', '-M', 'main'], cwd=root, check=True)
+    subprocess.run(['git', 'checkout', '-q', '-b', 'feature'], cwd=root, check=True)
+    return root
+
+
+def commit(root, files, message='change'):
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    subprocess.run(['git', 'add', '-A'], cwd=root, check=True)
+    subprocess.run(['git', *AUTHOR, 'commit', '-q', '-m', message], cwd=root, check=True)
+
+
+ENTRY = '# Changelog\n\n## Unreleased\n\n- Change x.\n'
+
+
+class CiGate(unittest.TestCase):
+    def record(self, root, **kwargs):
+        return gate.ci_record(root, kwargs.pop('base', 'main'), env=kwargs.pop('env', {}), **kwargs)
+
+    def test_accepted_change(self):
+        root = branch(GREEN)
+        commit(root, {'app.py': 'x = 2\n', 'CHANGELOG.md': ENTRY})
+        record = self.record(root)
+        self.assertEqual((record['accepted'], record['reason_code'], record['mode']), (True, 'checks_passed', 'ci'))
+        self.assertEqual([c['command'] for c in record['checks']], ['make test', 'make lint'])
+        self.assertEqual(set(record), CI_KEYS)
+        self.assertEqual(set(record['ci']), CI_FIELDS)
+        self.assertEqual((record['host'], record['agent'], record['session']), (None, None, None))
+        head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True, text=True).stdout.strip()
+        base = subprocess.run(['git', 'rev-parse', 'main'], cwd=root, capture_output=True, text=True).stdout.strip()
+        self.assertEqual((record['ci']['base_ref'], record['ci']['base_sha'], record['head']), ('main', base, head))
+        self.assertEqual(sorted(record['changed']), ['CHANGELOG.md', 'app.py'])
+
+    def test_no_changes_runs_nothing(self):
+        root = branch(RED)
+        record = self.record(root)
+        self.assertEqual((record['accepted'], record['reason_code'], record['checks']), (True, 'no_changes', []))
+
+    def test_failing_check(self):
+        root = branch(RED)
+        commit(root, {'app.py': 'x = 2\n', 'CHANGELOG.md': ENTRY})
+        record = self.record(root)
+        self.assertEqual((record['accepted'], record['reason_code']), (False, 'checks_failed'))
+        self.assertIn('boom', record['checks'][0]['tail'])
+        self.assertIn('boom', gate.markdown(record))
+
+    def test_missing_changelog(self):
+        root = branch(GREEN)
+        commit(root, {'app.py': 'x = 2\n'})
+        record = self.record(root)
+        self.assertEqual((record['accepted'], record['reason_code']), (False, 'changelog_missing'))
+
+    def test_removed_changelog_line_is_not_an_entry(self):
+        root = branch(GREEN)
+        commit(root, {'app.py': 'x = 2\n', 'CHANGELOG.md': '# Changelog\n'})
+        self.assertEqual(self.record(root)['reason_code'], 'changelog_missing')
+
+    def test_docs_only_change_needs_no_changelog(self):
+        root = branch(GREEN)
+        commit(root, {'docs/x.md': 'text\n'})
+        self.assertEqual(self.record(root)['reason_code'], 'checks_passed')
+
+    def test_secret_file_added(self):
+        root = branch(GREEN)
+        commit(root, {'config/.env.prod': 'A=1\n', 'CHANGELOG.md': ENTRY})
+        record = self.record(root)
+        self.assertEqual((record['accepted'], record['reason_code']), (False, 'secret_added'))
+        self.assertEqual(record['findings'][0]['path'], 'config/.env.prod')
+
+    def test_example_env_file_is_allowed(self):
+        root = branch(GREEN)
+        commit(root, {'.env.example': 'A=\n', 'CHANGELOG.md': ENTRY})
+        self.assertEqual(self.record(root)['reason_code'], 'checks_passed')
+
+    def test_secret_line_added_without_its_value(self):
+        root = branch(GREEN)
+        token = 'gh' + 'p_' + 'a1B2' * 9
+        key = '-----BEGIN ' + 'OPENSSH PRIVATE KEY-----'
+        commit(root, {'app.py': f'x = 2\nTOKEN = "{token}"\n', 'notes.txt': f'{key}\n', 'CHANGELOG.md': ENTRY})
+        record = self.record(root)
+        self.assertEqual(record['reason_code'], 'secret_added')
+        places = sorted((f['path'], f['line']) for f in record['findings'])
+        self.assertEqual(places, [('app.py', 2), ('notes.txt', 1)])
+        self.assertNotIn(token, json.dumps(record))
+
+    def test_secret_ignore_globs(self):
+        root = branch(GREEN)
+        (root / '.agent').mkdir()
+        (root / '.agent/gate.json').write_text('{"ci": {"secret_ignore": ["fixtures/**"]}}')
+        commit(root, {'fixtures/key.pem': 'x\n', 'CHANGELOG.md': ENTRY})
+        self.assertEqual(self.record(root)['reason_code'], 'checks_passed')
+
+    def test_ci_commands_and_cli_commands(self):
+        root = branch(RED)
+        (root / '.agent').mkdir()
+        (root / '.agent/gate.json').write_text('{"commands": ["make test"], "ci": {"commands": ["true"]}}')
+        commit(root, {'app.py': 'x = 2\n', 'CHANGELOG.md': ENTRY})
+        self.assertEqual(self.record(root)['reason_code'], 'checks_passed')
+        self.assertEqual(self.record(root, commands=['false'])['reason_code'], 'checks_failed')
+
+    def test_docs_coverage_when_configured(self):
+        root = branch(GREEN)
+        (root / '.agent').mkdir()
+        (root / '.agent/gate.json').write_text('{"docs_coverage": "block"}')
+        commit(root, {'docs/app.md': '---\ncovers:\n  - app.py\n---\n\n# App\n'})
+        subprocess.run(['git', 'checkout', '-q', '-b', 'covered'], cwd=root, check=True)
+        commit(root, {'app.py': 'x = 2\n', 'lib.py': 'y = 1\n', 'CHANGELOG.md': ENTRY})
+        record = self.record(root, base='feature')
+        self.assertEqual(record['reason_code'], 'docs_missing')
+        self.assertEqual(sorted(f['path'] for f in record['findings']), ['app.py', 'lib.py'])
+        commit(root, {'docs/app.md': '---\ncovers:\n  - app.py\n  - lib.py\n---\n\n# App, lib\n'})
+        self.assertEqual(self.record(root, base='feature')['reason_code'], 'checks_passed')
+
+    def test_docs_coverage_warn_does_not_block(self):
+        root = branch(GREEN)
+        (root / '.agent').mkdir()
+        (root / '.agent/gate.json').write_text('{"docs_coverage": "warn"}')
+        commit(root, {'app.py': 'x = 2\n', 'CHANGELOG.md': ENTRY})
+        record = self.record(root)
+        self.assertEqual((record['accepted'], record['findings'][0]['severity']), (True, 'warn'))
+
+    def test_github_context(self):
+        event = Path(tempfile.mkdtemp()) / 'event.json'
+        event.write_text('{"pull_request": {"number": 7}}')
+        context = gate.ci_context({'GITHUB_ACTIONS': 'true', 'GITHUB_BASE_REF': 'main', 'GITHUB_REF': 'refs/heads/x',
+                                   'GITHUB_EVENT_PATH': str(event), 'GITHUB_REPOSITORY': 'o/r', 'GITHUB_RUN_ID': '9',
+                                   'GITHUB_ACTOR': 'Copilot'})
+        self.assertEqual((context['provider'], context['change_id'], context['actor']), ('github', 7, 'Copilot'))
+        self.assertEqual(context['run_url'], 'https://github.com/o/r/actions/runs/9')
+        self.assertEqual(context['base_candidates'], ['origin/main'])
+        pr = gate.ci_context({'GITHUB_ACTIONS': 'true', 'GITHUB_BASE_REF': 'main', 'GITHUB_REF': 'refs/pull/12/merge'})
+        self.assertEqual(pr['change_id'], 12)
+
+    def test_gitlab_context(self):
+        context = gate.ci_context({'GITLAB_CI': 'true', 'CI_MERGE_REQUEST_IID': '34', 'CI_PROJECT_PATH': 'group/service',
+                                   'CI_MERGE_REQUEST_TARGET_BRANCH_NAME': 'main',
+                                   'CI_MERGE_REQUEST_DIFF_BASE_SHA': 'abc', 'GITLAB_USER_LOGIN': 'dev'})
+        self.assertEqual((context['provider'], context['change_id'], context['repository']), ('gitlab', 34, 'group/service'))
+        self.assertEqual(context['base_candidates'], ['abc', 'origin/main'])
+
+    def test_base_from_environment(self):
+        root = branch(GREEN)
+        subprocess.run(['git', 'update-ref', 'refs/remotes/origin/main', 'main'], cwd=root, check=True)
+        commit(root, {'app.py': 'x = 2\n', 'CHANGELOG.md': ENTRY})
+        record = gate.ci_record(root, env={'GITLAB_CI': 'true', 'CI_MERGE_REQUEST_TARGET_BRANCH_NAME': 'main',
+                                           'CI_MERGE_REQUEST_DIFF_BASE_SHA': '0' * 40, 'CI_MERGE_REQUEST_IID': '5'})
+        self.assertEqual((record['ci']['base_ref'], record['ci']['change_id']), ('origin/main', 5))
+
+    def test_unknown_base_is_a_setup_error(self):
+        root = branch(GREEN)
+        with self.assertRaises(gate.GateError):
+            gate.ci_record(root, 'no-such-ref', env={})
+
+    def main(self, root, *args, summary=None):
+        script = str(Path(gate.__file__).resolve())
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('GITHUB_', 'GITLAB', 'CI_'))}
+        if summary:
+            env['GITHUB_STEP_SUMMARY'] = str(summary)
+        argv = ['python3', script, '--event', 'ci', '--project-dir', str(root), *args]
+        return subprocess.run(argv, capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
+
+    def test_main_exit_codes_record_and_summary(self):
+        root = branch(GREEN)
+        commit(root, {'app.py': 'x = 2\n'})
+        out = Path(tempfile.mkdtemp()) / 'record.json'
+        summary = out.parent / 'summary.md'
+        result = self.main(root, '--base', 'main', '--out', str(out), summary=summary)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('NOT ACCEPTED (`changelog_missing`)', result.stdout)
+        self.assertIn('changelog_missing', summary.read_text())
+        self.assertEqual(json.loads(out.read_text())['reason_code'], 'changelog_missing')
+        commit(root, {'CHANGELOG.md': ENTRY})
+        result = self.main(root, '--base', 'main', '--format', 'json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), last(root))
+        self.assertEqual(self.main(root, '--base', 'nope').returncode, 2)
+
+
 class Guard(unittest.TestCase):
     def deny(self, payload):
         return gate.guard(Path(tempfile.mkdtemp()), payload).get('hookSpecificOutput', {}).get('permissionDecision')

@@ -1,0 +1,126 @@
+name: Agentic quality gate
+description: >-
+  Run the agentic quality gate on the diff of a pull request: project checks, CHANGELOG entry, secret checks,
+  optional docs coverage. Writes a JSON record and fails when the change is not accepted. See docs/gate-ci.md.
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  version:
+    description: >-
+      npm version of @jetrabbits/agentic to run (for example 17.2.0, or latest). The npm launcher downloads the
+      release binary and checks it against the release SHA256SUMS.
+    default: latest
+  agentic-bin:
+    description: Path to an agentic binary that is already on the runner. When set, the action installs nothing.
+    default: ''
+  base:
+    description: Base ref of the diff. Default for pull requests is origin/<base branch>.
+    default: ''
+  commands:
+    description: >-
+      Check commands, one per line. They replace `ci.commands` and `commands` of .agent/gate.json. Empty: use the
+      project config (default make test and make lint, when the Makefile has them).
+    default: ''
+  working-directory:
+    description: Project directory.
+    default: '.'
+  artifact-name:
+    description: Name of the uploaded record artifact. Empty skips the upload.
+    default: agentic-gate-record
+  fail:
+    description: Fail the step when the change is not accepted (true or false).
+    default: 'true'
+
+outputs:
+  accepted:
+    description: true when the gate accepted the change.
+    value: ${{ steps.gate.outputs.accepted }}
+  reason-code:
+    description: reason_code of the record.
+    value: ${{ steps.gate.outputs.reason-code }}
+  record:
+    description: Path of the JSON record.
+    value: ${{ steps.gate.outputs.record }}
+  exit-code:
+    description: Exit code of agentic gate --ci (0 accepted, 1 not accepted, 2 setup error).
+    value: ${{ steps.gate.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js for the agentic npm launcher
+      if: inputs.agentic-bin == ''
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+
+    - name: Run agentic gate --ci
+      id: gate
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        GATE_VERSION: ${{ inputs.version }}
+        GATE_BIN: ${{ inputs.agentic-bin }}
+        GATE_BASE: ${{ inputs.base }}
+        GATE_COMMANDS: ${{ inputs.commands }}
+        GATE_BASE_BRANCH: ${{ github.base_ref }}
+      run: |
+        record="$RUNNER_TEMP/agentic-gate/record.json"
+        mkdir -p "$(dirname "$record")"
+        rm -f "$record"
+        # The gate needs the base branch and the merge base; a default checkout is shallow.
+        if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+          git fetch --quiet --no-tags --unshallow origin || true
+        fi
+        if [ -n "$GATE_BASE_BRANCH" ] && ! git rev-parse --verify -q "origin/$GATE_BASE_BRANCH" >/dev/null; then
+          git fetch --quiet --no-tags origin "+refs/heads/$GATE_BASE_BRANCH:refs/remotes/origin/$GATE_BASE_BRANCH" || true
+        fi
+        args=(gate --ci --out "$record")
+        if [ -n "$GATE_BASE" ]; then args+=(--base "$GATE_BASE"); fi
+        while IFS= read -r line; do
+          if [ -n "${line//[[:space:]]/}" ]; then args+=(--command "$line"); fi
+        done <<< "$GATE_COMMANDS"
+        if [ -n "$GATE_BIN" ]; then
+          cmd=("$GATE_BIN")
+        else
+          cmd=(npx --yes "@jetrabbits/agentic@${GATE_VERSION#v}")
+        fi
+        set +e
+        "${cmd[@]}" "${args[@]}"
+        code=$?
+        set -e
+        accepted=false
+        reason=
+        if [ -f "$record" ]; then
+          reason=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["reason_code"])' "$record" 2>/dev/null \
+            || python -c 'import json,sys; print(json.load(open(sys.argv[1]))["reason_code"])' "$record")
+          if [ "$code" = 0 ]; then accepted=true; fi
+        elif [ "$code" != 0 ]; then
+          code=2  # no record: the install or the gate setup failed
+        fi
+        {
+          echo "exit-code=$code"
+          echo "accepted=$accepted"
+          echo "reason-code=$reason"
+          echo "record=$record"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Upload the gate record
+      if: always() && inputs.artifact-name != '' && steps.gate.outputs.exit-code != '2'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ steps.gate.outputs.record }}
+        if-no-files-found: ignore
+
+    - name: Fail when the change is not accepted
+      if: steps.gate.outputs.exit-code != '0' && (inputs.fail == 'true' || steps.gate.outputs.exit-code == '2')
+      shell: bash
+      env:
+        CODE: ${{ steps.gate.outputs.exit-code }}
+        REASON: ${{ steps.gate.outputs.reason-code }}
+      run: |
+        echo "::error title=Agentic gate::not accepted (exit $CODE${REASON:+, $REASON}). See the job summary."
+        exit 1

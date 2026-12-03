@@ -158,9 +158,119 @@ pub fn write_baseline(app: &mut App, project: &Path) -> crate::Result<()> {
     Ok(())
 }
 
+/// Options of `agentic gate --ci` that take a value; the runtime parses and checks them.
+const CI_VALUE_OPTIONS: [&str; 5] = ["--base", "--format", "--out", "--command", "--project-dir"];
+
+/// Runtime arguments for `agentic gate --ci [...]` (docs/gate-ci.md). `--ci` is required, so a later
+/// `agentic gate` mode can take other flags.
+pub fn ci_runtime_args(rest: &[String]) -> crate::Result<Vec<String>> {
+    let mut out = vec!["--event".to_string(), "ci".to_string()];
+    let mut ci = false;
+    let mut i = 0;
+    while i < rest.len() {
+        let arg = rest[i].as_str();
+        let name = arg.split('=').next().unwrap_or(arg);
+        if arg == "--ci" {
+            ci = true;
+        } else if CI_VALUE_OPTIONS.contains(&name) {
+            out.push(arg.to_string());
+            if !arg.contains('=') {
+                let value = rest
+                    .get(i + 1)
+                    .ok_or_else(|| format!("{arg} requires a value"))?;
+                out.push(value.clone());
+                i += 1;
+            }
+        } else {
+            return Err(format!("Unknown gate option: {arg}").into());
+        }
+        i += 1;
+    }
+    if !ci {
+        return Err(
+            "Usage: agentic gate --ci [--base <ref>] [--format markdown|json] [--out <path>] \
+             [--command <cmd>]... [--project-dir <dir>]"
+                .into(),
+        );
+    }
+    Ok(out)
+}
+
+/// `agentic gate --ci`: run the embedded gate runtime in CI mode on the diff against a base ref.
+/// The runtime is the same file that the hooks run, so local and CI acceptance rules match.
+/// Exit code: 0 accepted, 1 not accepted, 2 setup error (from the runtime).
+pub fn run_ci_cli(rest: &[String]) -> crate::Result<()> {
+    let args = match ci_runtime_args(rest) {
+        Ok(args) => args,
+        Err(err) => {
+            ui::error_plain(&err.to_string());
+            return Err(Box::new(crate::upgrade::ChildExit(2)));
+        }
+    };
+    let dir = tempfile::tempdir()?;
+    let script = dir.path().join("gate.py");
+    std::fs::write(&script, RUNTIME)?;
+    let status = std::process::Command::new(hookmerge::python())
+        .arg(&script)
+        .args(&args)
+        .env("AGENTIC_RUNTIME_VERSION", crate::app_version_label())
+        .stdin(std::process::Stdio::null())
+        .status();
+    let status = match status {
+        Ok(status) => status,
+        Err(err) => {
+            ui::error_plain(&format!(
+                "agentic gate needs {} on PATH: {err}",
+                hookmerge::python()
+            ));
+            return Err(Box::new(crate::upgrade::ChildExit(2)));
+        }
+    };
+    match status.code() {
+        Some(0) => Ok(()),
+        code => Err(Box::new(crate::upgrade::ChildExit(code.unwrap_or(2)))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn ci_args_pass_options_to_the_runtime() {
+        let args = ci_runtime_args(&strings(&[
+            "--ci",
+            "--base",
+            "origin/main",
+            "--format=json",
+            "--command",
+            "make test",
+        ]))
+        .unwrap();
+        assert_eq!(
+            args,
+            strings(&[
+                "--event",
+                "ci",
+                "--base",
+                "origin/main",
+                "--format=json",
+                "--command",
+                "make test"
+            ])
+        );
+    }
+
+    #[test]
+    fn ci_args_need_ci_flag_and_known_options() {
+        assert!(ci_runtime_args(&strings(&["--base", "main"])).is_err());
+        assert!(ci_runtime_args(&strings(&["--ci", "--host", "claude"])).is_err());
+        assert!(ci_runtime_args(&strings(&["--ci", "--base"])).is_err());
+    }
 
     fn app(project: &Path, hosts: &[&str]) -> App {
         let mut app = App::new().unwrap();

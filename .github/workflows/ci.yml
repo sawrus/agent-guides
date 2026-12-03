@@ -47,6 +47,25 @@ jobs:
       - name: Docs coverage
         run: make check-docs-coverage BASE=origin/${{ github.base_ref }}
 
+  gate:
+    # The CI quality gate (docs/gate-ci.md) from the local action, with a binary built from this PR.
+    # Other jobs run the full tests; here the gate runs one fast check plus the CHANGELOG and secret rules.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build agentic
+        run: cargo build
+      - name: Agentic gate
+        uses: ./actions/gate
+        with:
+          agentic-bin: target/debug/agentic
+          commands: make check-version-sync
+
   test:
     strategy:
       fail-fast: false

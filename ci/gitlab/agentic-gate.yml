@@ -1,0 +1,46 @@
+# Agentic quality gate for GitLab merge request pipelines (docs/gate-ci.md).
+#
+# Use it from a project .gitlab-ci.yml:
+#
+#   include:
+#     - remote: https://raw.githubusercontent.com/sawrus/agent-guides/v17.2.0/ci/gitlab/agentic-gate.yml
+#
+#   agentic-gate:
+#     image: registry.gitlab.example.com/group/service/ci:latest  # an image with the project toolchain
+#     variables:
+#       AGENTIC_VERSION: v17.2.0
+#
+# The job image needs a POSIX shell, curl or wget, bash, tar, git, and python3. The default image has them, but
+# not the project toolchain that `make test` needs, so set `image:` to the image of your test job.
+
+agentic-gate:
+  stage: test
+  image: python:3.12
+  variables:
+    AGENTIC_VERSION: latest  # release tag, for example v17.2.0 (17.2.0 or newer)
+    AGENTIC_GATE_ARGS: ''  # extra arguments of `agentic gate --ci`, for example --command "make check"
+    AGENTIC_INSTALL_URL: https://raw.githubusercontent.com/sawrus/agent-guides/main/install
+    GIT_DEPTH: '0'  # the gate needs the merge base of the target branch and the MR head
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  before_script:
+    - >-
+      git fetch --quiet --no-tags origin
+      "+refs/heads/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}:refs/remotes/origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+    # The install script downloads the release binary and checks it against the release SHA256SUMS.
+    - export AGENTIC_BIN_DIR="$HOME/.local/bin" PATH="$HOME/.local/bin:$PATH"
+    - >-
+      if command -v curl >/dev/null; then curl -fsSL "$AGENTIC_INSTALL_URL" | bash;
+      else wget -qO- "$AGENTIC_INSTALL_URL" | bash; fi
+    - >-
+      if [ "$AGENTIC_VERSION" != latest ] && [ "$(agentic --version)" != "v${AGENTIC_VERSION#v}" ]; then
+      echo "agentic $(agentic --version) is installed, not $AGENTIC_VERSION"; exit 2; fi
+  script:
+    - eval "set -- $AGENTIC_GATE_ARGS"
+    - agentic gate --ci --out agentic-gate.json "$@"
+  artifacts:
+    when: always
+    name: agentic-gate-record
+    paths:
+      - agentic-gate.json
+    expire_in: 30 days
