@@ -11,7 +11,11 @@
   Workflows stay in `.agent/workflows/`; agentic writes no prompt files. Before the first install, an existing
   `.github/copilot-instructions.md` without the agentic marker stays as it is. `upgrade` keeps local edits, and
   removing `copilot` from the hosts removes its unchanged files. See `docs/agentic-reference.md#github-copilot`.
-- The gate runtime accepts `--host copilot` and reads the Copilot `sessionId`.
+- The gate runtime accepts `--host copilot` and reads the Copilot `sessionId`. VS Code Copilot also runs the
+  `.claude/settings.json` hooks, so with Claude Code and Copilot one stop can reach the gate twice: stops now run one
+  at a time per project, and a second stop within 10 seconds on the same tree reuses the last answer without new
+  checks or a new block count. The Claude gate hook command falls back to `.` when `CLAUDE_PROJECT_DIR` is unset.
+- With OpenCode and Copilot selected, pack skills go only to the shared `.agents/skills`, as with Codex.
 - `scripts/context_budget.py` measures Copilot too.
 
 ## v17.2.0

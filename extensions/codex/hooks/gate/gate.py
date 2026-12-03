@@ -5,6 +5,8 @@
 files that were uncommitted then), run the project checks; on failure ask the agent to continue
 with the output (Stop `{"decision": "block", "reason": ...}`). It also asks once for a CHANGELOG entry when
 source files changed. Every Stop writes `.agentic/gate/last.json` with `accepted` and `reason_code`.
+One stop can reach the gate twice (VS Code Copilot also runs the `.claude/settings.json` hooks): a second stop
+within `STOP_REUSE_SECONDS` of the last one, on the same tree, gets the same answer without new checks or counts.
 `--event guard`: deny secret reads, force pushes, and recursive deletes outside the project (PreToolUse
 `permissionDecision: deny`); ask the user before commands that touch production (`guard.confirm`). Codex hooks
 cannot ask, so on Codex a confirm rule denies. The database guard reads the Bash command, its heredocs, and the
@@ -41,6 +43,8 @@ FORCE_PUSH = re.compile(r'\bgit\s+push\b.*(\s--force(?!-with-lease)\b|\s-f\b)')
 RECURSIVE_RM = re.compile(r'\brm\s+(-\w*r\w*f\w*|-\w*f\w*r\w*|--recursive)\b')
 CHECK_TIMEOUT = 600
 SCHEMA_VERSION = 1
+STOP_REUSE_SECONDS = float(os.environ.get('AGENTIC_GATE_STOP_REUSE_SECONDS') or 10)  # tests set 0
+STOP_LOCK_SECONDS = 960  # longer than the 900 s Stop hook timeout: an older lock is stale
 TAIL_LINES = 40
 KUBE_TOOLS = ('kubectl', 'helm', 'oc')
 KUBE_CONTEXT_FLAGS = ('--context', '--kube-context')
@@ -221,7 +225,65 @@ def record_base(mode, host=None):
             'ci': None}
 
 
+def tree_fingerprint(project, changed):
+    digest = hashlib.sha256((git_head(project) or '').encode())
+    for name in sorted(changed):
+        digest.update(f'\0{name}\0{file_hash(project / name)}'.encode())
+    return digest.hexdigest()
+
+
+def stop_lock(project):
+    """Serialize stops of one project; a parallel duplicate waits and then reuses the result."""
+    path = project / '.agentic/gate/stop.lock'
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    deadline = time.time() + STOP_LOCK_SECONDS
+    while True:
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return path
+        except FileExistsError:
+            try:
+                if time.time() - path.stat().st_mtime > STOP_LOCK_SECONDS:
+                    path.unlink()
+                    continue
+            except OSError:
+                continue
+            if time.time() > deadline:
+                return None
+            time.sleep(0.2)
+        except OSError:
+            return None
+
+
 def stop(project, payload, host=None):
+    lock = stop_lock(project)
+    try:
+        fingerprint = tree_fingerprint(project, changed_files(project))
+        recent = load_state(project).get('_last_stop')
+        if (isinstance(recent, dict) and not recent.get('reused') and recent.get('fingerprint') == fingerprint
+                and 0 <= time.time() - recent.get('finished', 0) <= STOP_REUSE_SECONDS):
+            state = load_state(project)
+            state['_last_stop'] = {**recent, 'reused': True}
+            save(project, 'state.json', state)
+            return recent.get('result') or {}
+        result = stop_once(project, payload, host)
+        state = load_state(project)
+        state['_last_stop'] = {'fingerprint': tree_fingerprint(project, changed_files(project)),
+                               'finished': time.time(), 'result': result}
+        save(project, 'state.json', state)
+        return result
+    finally:
+        if lock:
+            try:
+                lock.unlink()
+            except OSError:
+                pass
+
+
+def stop_once(project, payload, host=None):
     config = settings(project)
     changed = changed_files(project)
     session = str(payload.get('session_id') or payload.get('sessionId') or 'default')  # Copilot: sessionId

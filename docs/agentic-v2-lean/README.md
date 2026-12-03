@@ -66,7 +66,10 @@ deterministic checks.
   ([hooks configuration](https://docs.github.com/en/copilot/reference/hooks-configuration)). Copilot gets no
   guard and no start notice: its `preToolUse` output uses other fields. VS Code runs repository hooks only in
   preview, so a later CI gate (`agentic gate --ci` in a GitHub Action, separate change) is the check that covers
-  every Copilot pull request. The gate runs only where the hook file is committed.
+  every Copilot pull request. The gate runs only where the hook file is committed. One stop that reaches the gate
+  twice (VS Code Copilot also runs the `.claude/settings.json` hooks) is checked once: stops run one at a time
+  (`.agentic/gate/stop.lock`), and a second stop within 10 s on the same tree reuses the last answer without a new
+  count, at most once in a row.
 - Stop: no changed files → no checks. Changed files → run the commands from `.agent/gate.json`
   (`{"commands": [...], "changelog": true, "max_blocks": 3}`), or by default `make test` and `make lint` when
   those targets exist. A failure returns `{"decision": "block", "reason": <command + last 40 lines>}`, so the

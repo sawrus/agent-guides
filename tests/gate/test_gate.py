@@ -8,7 +8,10 @@ import tempfile
 import time
 import unittest
 
-import gate
+# Most tests stop several times in a row on purpose; only DuplicateStop keeps the reuse window.
+os.environ['AGENTIC_GATE_STOP_REUSE_SECONDS'] = '-1'
+
+import gate  # noqa: E402
 
 # The start event asks the agentic binary for upgrade reminders; tests never reach it or the network.
 os.environ['AGENTIC_UPDATE_CHECK'] = '0'
@@ -445,6 +448,51 @@ class CiGate(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), last(root))
         self.assertEqual(self.main(root, '--base', 'nope').returncode, 2)
+
+
+class DuplicateStop(unittest.TestCase):
+    """VS Code Copilot runs both `.github/hooks/*.json` and `.claude/settings.json` hooks for one stop."""
+
+    def setUp(self):
+        self.window = gate.STOP_REUSE_SECONDS
+        gate.STOP_REUSE_SECONDS = 10
+
+    def tearDown(self):
+        gate.STOP_REUSE_SECONDS = self.window
+
+    def test_second_stop_reuses_the_result_once(self):
+        root = project(RED, changelog=False)
+        (root / 'app.py').write_text('x = 2\n')
+        first = gate.stop(root, {'sessionId': 'c'}, 'copilot')
+        second = gate.stop(root, {'session_id': 'c'}, 'claude')
+        self.assertEqual(first['decision'], 'block')
+        self.assertEqual(second, first)
+        state = json.loads((root / '.agentic/gate/state.json').read_text())
+        self.assertEqual(state['c']['blocks'], 1)
+        self.assertFalse((root / '.agentic/gate/stop.lock').exists())
+        # A third quick stop is a real retry: it runs and counts, so max_blocks still ends a loop.
+        gate.stop(root, {'session_id': 'c'})
+        state = json.loads((root / '.agentic/gate/state.json').read_text())
+        self.assertEqual(state['c']['blocks'], 2)
+
+    def test_changed_tree_runs_again(self):
+        root = project(RED, changelog=False)
+        (root / 'app.py').write_text('x = 2\n')
+        gate.stop(root, {'session_id': 's'})
+        (root / 'app.py').write_text('x = 3\n')
+        gate.stop(root, {'session_id': 's'})
+        state = json.loads((root / '.agentic/gate/state.json').read_text())
+        self.assertEqual(state['s']['blocks'], 2)
+
+    def test_stale_lock_is_removed(self):
+        root = project(GREEN, changelog=False)
+        lock = root / '.agentic/gate/stop.lock'
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text('')
+        old = time.time() - gate.STOP_LOCK_SECONDS - 5
+        os.utime(lock, (old, old))
+        self.assertEqual(gate.stop(root, {'session_id': 's'}), {})  # a stale lock does not block the stop
+        self.assertFalse(lock.exists())
 
 
 class Guard(unittest.TestCase):

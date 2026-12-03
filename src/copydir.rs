@@ -126,7 +126,11 @@ pub fn copy_dir_contents(
         }
         let mut dest_rel = rel.clone();
         if copilot_rules {
-            content = copilot_instruction(&content);
+            let (converted, warning) = copilot_instruction(&content);
+            content = converted;
+            if let Some(warning) = warning {
+                ui::warn(app, &format!("{src_rel}/{rel}: {warning}"));
+            }
             if let Some(stem) = rel.strip_suffix(".md") {
                 dest_rel = format!("{stem}.instructions.md");
             }
@@ -195,53 +199,159 @@ fn keeps_user_file(app: &mut App, target: &Path) -> bool {
     true
 }
 
-/// A pack rule as a Copilot path-specific instruction: the `paths:` list becomes one comma-separated
-/// `applyTo` glob string (docs.github.com, "Adding repository custom instructions"). A rule without
-/// `paths:` applies to every file.
-fn copilot_instruction(content: &str) -> String {
+/// A pack rule as a Copilot path-specific instruction: the `paths:` globs become one comma-separated
+/// `applyTo` string (docs.github.com, "Adding repository custom instructions"). `paths:` may be a block
+/// list (indented or not), an inline list, or one scalar; YAML comments are dropped. Copilot splits
+/// `applyTo` at commas, so `{a,b}` alternatives become separate globs. A rule without `paths:` applies to
+/// every file. The warning names a glob that cannot be written; the rule then falls back to `**`.
+fn copilot_instruction(content: &str) -> (String, Option<String>) {
     let content = content.replace("\r\n", "\n");
     let Some((meta, body)) = content
         .strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n"))
     else {
-        return format!("---\napplyTo: \"**\"\n---\n\n{content}");
+        return (format!("---\napplyTo: \"**\"\n---\n\n{content}"), None);
     };
     let mut kept: Vec<&str> = Vec::new();
-    let mut globs: Vec<String> = Vec::new();
+    let mut raw: Vec<String> = Vec::new();
     let mut in_paths = false;
     for line in meta.lines() {
-        if line.trim_end() == "paths:" {
-            in_paths = true;
-            continue;
-        }
+        let trimmed = line.trim_start();
         if in_paths {
-            if let Some(item) = line
-                .trim_start()
-                .strip_prefix("- ")
-                .filter(|_| line.starts_with([' ', '\t']))
-            {
-                globs.push(
-                    item.trim()
-                        .trim_matches(|c| c == '"' || c == '\'')
-                        .to_string(),
-                );
+            if let Some(item) = trimmed.strip_prefix('-') {
+                if item.is_empty() || item.starts_with([' ', '\t']) {
+                    raw.push(yaml_scalar(item));
+                    continue;
+                }
+            }
+            if trimmed.is_empty() || trimmed.starts_with('#') || line.starts_with([' ', '\t']) {
                 continue;
             }
             in_paths = false;
+        }
+        if let Some(rest) = line.strip_prefix("paths:") {
+            let rest = strip_yaml_comment(rest).trim();
+            if rest.is_empty() {
+                in_paths = true;
+            } else if let Some(inner) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+                raw.extend(split_top_level(inner).iter().map(|item| yaml_scalar(item)));
+            } else {
+                raw.push(yaml_scalar(rest));
+            }
+            continue;
         }
         if line.starts_with("trigger:") {
             continue;
         }
         kept.push(line);
     }
-    let apply_to = if globs.is_empty() {
+    let mut globs: Vec<String> = Vec::new();
+    for glob in raw
+        .iter()
+        .filter(|g| !g.is_empty())
+        .flat_map(|g| expand_braces(g))
+    {
+        if !globs.contains(&glob) {
+            globs.push(glob);
+        }
+    }
+    let warning = globs
+        .iter()
+        .find(|g| g.contains([',', '"', '\\', '{', '}']))
+        .map(|g| format!("glob `{g}` cannot be a Copilot applyTo entry; using `**`"));
+    let apply_to = if globs.is_empty() || warning.is_some() {
         "**".to_string()
     } else {
         globs.join(",")
     };
     let apply_line = format!("applyTo: \"{apply_to}\"");
     kept.push(&apply_line);
-    format!("---\n{}\n---\n{body}", kept.join("\n"))
+    (format!("---\n{}\n---\n{body}", kept.join("\n")), warning)
+}
+
+/// Text before a YAML comment (` #` outside quotes).
+fn strip_yaml_comment(text: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut previous = ' ';
+    for (index, c) in text.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '#' && previous.is_whitespace() => return &text[..index],
+            None => {}
+        }
+        previous = c;
+    }
+    text
+}
+
+/// One YAML scalar without its comment and quotes.
+fn yaml_scalar(text: &str) -> String {
+    let value = strip_yaml_comment(text).trim();
+    ['"', '\'']
+        .iter()
+        .find_map(|q| {
+            value
+                .strip_prefix(*q)
+                .and_then(|v| v.strip_suffix(*q))
+                .filter(|_| value.len() >= 2)
+        })
+        .unwrap_or(value)
+        .to_string()
+}
+
+/// Split at commas outside quotes and braces (inline YAML lists, brace alternatives).
+fn split_top_level(text: &str) -> Vec<String> {
+    let (mut parts, mut current) = (Vec::new(), String::new());
+    let (mut depth, mut quote) = (0usize, None::<char>);
+    for c in text.chars() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '{') => depth += 1,
+            (None, '}') => depth = depth.saturating_sub(1),
+            (None, ',') if depth == 0 => {
+                parts.push(std::mem::take(&mut current));
+                continue;
+            }
+            _ => {}
+        }
+        current.push(c);
+    }
+    parts.push(current);
+    parts
+}
+
+/// `**/*.{ts,tsx}` -> `**/*.ts`, `**/*.tsx`; nested and repeated groups expand too. Unbalanced braces stay.
+fn expand_braces(glob: &str) -> Vec<String> {
+    let Some(open) = glob.find('{') else {
+        return vec![glob.to_string()];
+    };
+    let mut depth = 0usize;
+    let mut close = None;
+    for (i, c) in glob[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        return vec![glob.to_string()];
+    };
+    let (head, tail) = (&glob[..open], &glob[close + 1..]);
+    split_top_level(&glob[open + 1..close])
+        .iter()
+        .flat_map(|alt| expand_braces(&format!("{head}{alt}{tail}")))
+        .collect()
 }
 
 fn is_manual_rule(content: &str) -> bool {
@@ -293,12 +403,71 @@ mod tests {
         assert!(text.contains("\n# Makefile\n"));
         assert!(!dest.join("makefile-guide.md").exists());
         assert!(!dest.join("git-workflow-guide.instructions.md").exists());
-        let plain = copilot_instruction("# Rule\n");
+        let plain = copilot_instruction("# Rule\n").0;
         assert_eq!(plain, "---\napplyTo: \"**\"\n---\n\n# Rule\n");
         let crlf = copilot_instruction(
             "---\r\ndescription: d\r\npaths:\r\n  - \"*.sql\"\r\n---\r\nbody\r\n",
-        );
+        )
+        .0;
         assert_eq!(crlf, "---\ndescription: d\napplyTo: \"*.sql\"\n---\nbody\n");
+    }
+
+    fn apply_to(meta: &str) -> (String, Option<String>) {
+        let (text, warning) = copilot_instruction(&format!("---\n{meta}\n---\nbody\n"));
+        let front = text
+            .strip_prefix("---\n")
+            .unwrap()
+            .split_once("\n---\n")
+            .unwrap();
+        assert_eq!(front.1, "body\n", "{text}");
+        assert!(!front.0.contains("paths"), "{text}");
+        assert_eq!(
+            front.0.lines().last().unwrap(),
+            front.0.lines().find(|l| l.starts_with("applyTo:")).unwrap()
+        );
+        let value = front
+            .0
+            .lines()
+            .last()
+            .unwrap()
+            .strip_prefix("applyTo: ")
+            .unwrap();
+        (value.to_string(), warning)
+    }
+
+    #[test]
+    fn copilot_paths_forms() {
+        let ok = |meta: &str, expected: &str| {
+            assert_eq!(apply_to(meta), (expected.to_string(), None), "{meta}");
+        };
+        ok(
+            "description: d\npaths:\n- \"a/**\"\n- b.sql\nother: 1",
+            "\"a/**,b.sql\"",
+        );
+        ok(
+            "paths:\n  - \"a\"  # why\n\n  # note\n  - 'b'\ntrigger: glob",
+            "\"a,b\"",
+        );
+        ok("paths: [\"a/**\", 'b', c]", "\"a/**,b,c\"");
+        ok("paths: \"Makefile\" # root only", "\"Makefile\"");
+        ok("paths: Makefile", "\"Makefile\"");
+        ok("paths: []", "\"**\"");
+        ok(
+            "paths:\n  - \"**/*.{ts,tsx}\"\n  - \"**/*.ts\"",
+            "\"**/*.ts,**/*.tsx\"",
+        );
+        ok(
+            "paths: [\"src/{a,b}/*.{js,mjs}\"]",
+            "\"src/a/*.js,src/a/*.mjs,src/b/*.js,src/b/*.mjs\"",
+        );
+        let (value, warning) = apply_to("paths:\n  - \"a{b\"\n  - c");
+        assert_eq!(value, "\"**\"");
+        assert!(warning.unwrap().contains("a{b"));
+        let (value, warning) = apply_to("paths:\n  - 'say \"x\"'");
+        assert_eq!(value, "\"**\"");
+        assert!(warning.is_some());
+        assert_eq!(expand_braces("x"), vec!["x"]);
+        assert_eq!(expand_braces("{a,{b,c}}d"), vec!["ad", "bd", "cd"]);
     }
 
     #[test]

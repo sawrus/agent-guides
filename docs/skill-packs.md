@@ -164,7 +164,7 @@ the project.
 
 | Source | Written to | Hosts |
 |---|---|---|
-| `<skills_root>/**/<name>/**` | `.claude/skills/<name>/`, `.agents/skills/<name>/`, `.opencode/skills/<name>/` (only without Claude Code and Codex, see [OpenCode copy](#opencode-copy)), and the skills directory of every other selected host | every selected host |
+| `<skills_root>/**/<name>/**` | `.claude/skills/<name>/`, `.agents/skills/<name>/`, `.opencode/skills/<name>/` (only without Claude Code, Codex, and GitHub Copilot, see [OpenCode copy](#opencode-copy)), and the skills directory of every other selected host | every selected host |
 | same | `.agent/skills/<name>/` | always |
 | `LICENSE` (or `LICENSE.md`, `LICENSE.txt`, `LICENCE`, `LICENCE.md`, `COPYING`) at the source root | `.agent/skill-packs/<id>/LICENSE` | always |
 | a license file inside a skill directory (for example `LICENSE.txt` of each anthropics/skills skill) | with the skill, like every skill file | every selected host |
@@ -222,13 +222,15 @@ Rules:
 
 OpenCode reads skills from `.opencode/skills`, `.claude/skills`, and `.agents/skills` (project and global
 directories). With a copy in each directory, OpenCode lists a pack skill up to three times under the same name.
-So agentic writes the pack skills to `.opencode/skills` only when neither Claude Code nor Codex is selected:
+So agentic writes the pack skills to `.opencode/skills` only when none of Claude Code, Codex, and GitHub Copilot
+is selected (Copilot uses `.agents/skills`, like Codex):
 
 | Selected hosts | Where OpenCode finds a pack skill |
 |---|---|
 | `opencode` | `.opencode/skills/<name>/` |
 | `claude,opencode` | `.claude/skills/<name>/` |
 | `codex,opencode` | `.agents/skills/<name>/` |
+| `copilot,opencode` | `.agents/skills/<name>/` |
 | `claude,codex,opencode` | `.claude/skills/<name>/` and `.agents/skills/<name>/` (the same text) |
 
 - The OpenCode command `.opencode/commands/<name>.md` of a user-invoked skill stays in every case.

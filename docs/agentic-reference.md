@@ -384,6 +384,18 @@ project/.claude/                 ← with --agent-os claude
 - The cloud agent and code review read the files from the repository, so commit them. The cloud agent takes MCP
   servers from the repository settings on GitHub.com, not from `.mcp.json`.
 - `--agents-md keep`: the pointer in `.github/copilot-instructions.md` names `.agent/AGENTS.md`.
+- Copilot reads `.github/` files only at the repository root. Install with `--project-dir` set to the repository
+  root; an install into a subdirectory of a repository is not seen by Copilot.
+- `paths:` in a block list, an inline list, or one scalar becomes `applyTo`. Copilot splits `applyTo` at commas, so a
+  brace glob such as `**/*.{ts,tsx}` becomes `**/*.ts,**/*.tsx`. A glob that still cannot be written (an unbalanced
+  brace, a quote) makes the rule apply to every file (`**`), and the install prints a warning.
+- Claude Code and Copilot together: VS Code Copilot also runs the hooks in `.claude/settings.json`
+  ([VS Code hooks](https://code.visualstudio.com/docs/copilot/customization/hooks)), so one stop can call the gate
+  twice. The gate runs one stop at a time per project (`.agentic/gate/stop.lock`). A second stop within 10 seconds of
+  the last one, on the same tree, gets the same answer without new checks and without a new count. Only one stop
+  is reused in a row, so `max_blocks` still ends a loop. The Claude hook command uses `${CLAUDE_PROJECT_DIR:-.}`: when
+  Copilot does not set the variable, the hook runs from its own directory, the repository root. The Claude guard and
+  start hooks may also run in VS Code Copilot; no real run checked their output there.
 
 Sources (checked 2026-12-03):
 [repository instructions](https://docs.github.com/en/copilot/how-tos/configure-custom-instructions/add-repository-instructions),
