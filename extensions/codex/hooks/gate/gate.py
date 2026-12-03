@@ -16,7 +16,10 @@ Settings: optional `.agent/gate.json` {"commands": ["make test"], "changelog": t
 `--event start`: when the checkout is older than the origin default branch (local refs only, no fetch), add one
 line of SessionStart `additionalContext`; the rule and text match `src/gitstate.rs`. It also asks the agentic binary
 (`agentic __update-check`, `src/update_check.rs`) whether a newer release exists; at most once per interval the
-answer adds a user notice (`systemMessage` on Claude Code and Codex) and one more context line. Standard library only.
+answer adds a user notice (`systemMessage` on Claude Code and Codex) and one more context line.
+`--event ci` (`agentic gate --ci`, docs/gate-ci.md): the Stop checks and CHANGELOG rule on the diff from the merge
+base of `--base` to HEAD, plus secret checks on the diff and optional docs coverage; writes the record, prints a
+markdown summary, and exits 0 (accepted), 1 (not accepted), or 2 (setup error). Standard library only.
 """
 import argparse
 import hashlib
@@ -37,6 +40,7 @@ SECRET = re.compile(r'(^|/)\.env(\.(?!example$|sample$|template$)[^/]*)?$|(^|/)(
 FORCE_PUSH = re.compile(r'\bgit\s+push\b.*(\s--force(?!-with-lease)\b|\s-f\b)')
 RECURSIVE_RM = re.compile(r'\brm\s+(-\w*r\w*f\w*|-\w*f\w*r\w*|--recursive)\b')
 CHECK_TIMEOUT = 600
+SCHEMA_VERSION = 1
 TAIL_LINES = 40
 KUBE_TOOLS = ('kubectl', 'helm', 'oc')
 KUBE_CONTEXT_FLAGS = ('--context', '--kube-context')
@@ -97,7 +101,7 @@ MAX_SCRIPTS = 8
 
 def settings(project):
     try:
-        data = json.loads((project / '.agent/gate.json').read_text())
+        data = json.loads((project / '.agent/gate.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         data = {}
     if 'commands' not in data:
@@ -110,7 +114,7 @@ def settings(project):
 
 def make_targets(project):
     try:
-        text = (project / 'Makefile').read_text()
+        text = (project / 'Makefile').read_text(encoding='utf-8')
     except OSError:
         return set()
     return set(re.findall(r'^([A-Za-z][\w-]*)\s*:(?!=)', text, re.M))
@@ -130,7 +134,7 @@ def changed_files(project):
 
 def install_baseline(project):
     try:
-        files = json.loads((project / '.agentic/gate/baseline.json').read_text()).get('files')
+        files = json.loads((project / '.agentic/gate/baseline.json').read_text(encoding='utf-8')).get('files')
     except (OSError, ValueError, AttributeError):
         return {}
     return files if isinstance(files, dict) else {}
@@ -158,7 +162,8 @@ def changelog_updated(project, changed):
 def run_check(project, command):
     started = time.monotonic()
     try:
-        result = subprocess.run(command, shell=True, cwd=project, capture_output=True, text=True, timeout=CHECK_TIMEOUT)
+        result = subprocess.run(command, shell=True, cwd=project, capture_output=True, text=True, encoding='utf-8',
+                                errors='replace', timeout=CHECK_TIMEOUT)
         code, output = result.returncode, result.stdout + result.stderr
     except subprocess.TimeoutExpired:
         code, output = 124, f'timed out after {CHECK_TIMEOUT}s'
@@ -172,7 +177,7 @@ def state_path(project):
 
 def load_state(project):
     try:
-        return json.loads(state_path(project).read_text())
+        return json.loads(state_path(project).read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return {}
 
@@ -181,7 +186,7 @@ def save(project, name, data):
     path = project / '.agentic/gate' / name
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n')
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     except OSError:
         pass
 
@@ -198,7 +203,7 @@ def git_head(project):
 def manifest_info(project):
     """Pack version and profile from the installer manifest `.agentic.json`; None when absent."""
     try:
-        data = json.loads((project / '.agentic.json').read_text())
+        data = json.loads((project / '.agentic.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return None, None
     if not isinstance(data, dict):
@@ -208,6 +213,14 @@ def manifest_info(project):
     return agentic.get('updated_by') or agentic.get('created_by') or None, config.get('profile') or None
 
 
+def record_base(mode, host=None):
+    """Fields every gate record starts with (record schema in docs/gate-ci.md)."""
+    return {'schema_version': SCHEMA_VERSION, 'mode': mode, 'time': time.strftime('%Y-%m-%dT%H:%M:%S'),
+            'time_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'session': None, 'host': host,
+            'agent': None, 'agentic_version': os.environ.get('AGENTIC_RUNTIME_VERSION') or None, 'findings': [],
+            'ci': None}
+
+
 def stop(project, payload, host=None):
     config = settings(project)
     changed = changed_files(project)
@@ -215,8 +228,9 @@ def stop(project, payload, host=None):
     state = load_state(project)
     record = state.get(session, {'blocks': 0, 'changelog_asked': False})
     pack_version, profile = manifest_info(project)
-    evidence = {'time': time.strftime('%Y-%m-%dT%H:%M:%S'), 'session': session, 'changed': changed[:50], 'checks': [],
-                'head': git_head(project), 'pack_version': pack_version, 'profile': profile}
+    evidence = {**record_base('stop', host), 'session': session, 'changed': changed[:50],
+                'changed_count': len(changed), 'checks': [], 'head': git_head(project), 'pack_version': pack_version,
+                'profile': profile}
     reason = None
     code = 'checks_passed' if changed else 'no_changes'
     if changed and config['commands']:
@@ -235,6 +249,9 @@ def stop(project, payload, host=None):
         reason = ('Agentic gate: source files changed but CHANGELOG.md has no new entry. Add a line under Unreleased '
                   'for a user-visible change, or state in your report why the change is not user-visible.')
     evidence['passed'] = reason is None
+    if reason:
+        evidence['findings'] = [{'code': code, 'severity': 'block', 'message': reason.split('\n', 1)[0],
+                                 'path': None, 'line': None}]
     if reason and record['blocks'] >= config['max_blocks']:
         evidence['released'] = 'max_blocks reached; the agent must report the open failure'
         record['last_release'] = {'time': evidence['time'], 'cause': code, 'head': evidence['head']}
@@ -254,6 +271,330 @@ def stop(project, payload, host=None):
     if not evidence['accepted'] and host == 'claude':
         return {'systemMessage': f'Agentic gate: NOT ACCEPTED ({code})'}
     return {}
+
+
+# --- CI mode (`--event ci`, `agentic gate --ci`; docs/gate-ci.md) -------------------------------------------------
+# The same settings, checks, and CHANGELOG rule as Stop, applied to the diff from the merge base of a base ref to HEAD.
+
+# Secret patterns in added lines. Each pattern is written so that its own source text does not match it.
+SECRET_LINES = (
+    ('private key', re.compile(r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----')),
+    ('AWS access key id', re.compile(r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b')),
+    ('GitHub token', re.compile(r'\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})')),
+    ('GitLab token', re.compile(r'\bglpat-[A-Za-z0-9_-]{20,}')),
+    ('Slack token', re.compile(r'\bxox[abposr]-[A-Za-z0-9-]{10,}')),
+)
+DOCS_TESTS = ('tests/**', 'test/**', '**/tests/**', '**/test_*.py', '**/*_test.py', '**/*_test.go', '**/*.test.*',
+              '**/*.spec.*', '**/src/test/**')
+DOCS_NOT_CODE = ('.github/**', '.gitlab-ci.yml', '.gitlab/**', '.circleci/**', 'Jenkinsfile', '.travis.yml',
+           'azure-pipelines.yml', '.buildkite/**', 'CHANGELOG.md')
+DOCS_FRONT = re.compile(r'\A---\n(.*?)\n---[ \t]*(?:\n|\Z)', re.S)
+DOCS_TRAILER = 'Docs-Not-Needed'
+REASON_ORDER = ('secret_added', 'checks_failed', 'changelog_missing', 'docs_missing')
+EXIT_ACCEPTED, EXIT_NOT_ACCEPTED, EXIT_ERROR = 0, 1, 2
+
+
+class GateError(Exception):
+    """A setup problem (no git, no base ref): exit code 2, no record."""
+
+
+def glob_regex(pattern):
+    """Gitignore-like glob anchored at the repository root, as in scripts/check_docs_coverage.py."""
+    pattern = pattern.strip().removeprefix('./').lstrip('/')
+    if pattern.endswith('/'):
+        pattern += '**'
+    out, i = '', 0
+    while i < len(pattern):
+        if pattern.startswith('**/', i):
+            out, i = out + '(?:.*/)?', i + 3
+        elif pattern.startswith('**', i):
+            out, i = out + '.*', i + 2
+        elif pattern[i] in '*?':
+            out, i = out + ('[^/]*' if pattern[i] == '*' else '[^/]'), i + 1
+        else:
+            out, i = out + re.escape(pattern[i]), i + 1
+    return re.compile(rf'\A{out}\Z')
+
+
+def glob_match(path, globs):
+    return any(glob_regex(str(g)).match(path) for g in globs)
+
+
+def git_out(project, *args):
+    """Git output as text; bytes are decoded without newline translation, so a `\\r` in a diff line stays there."""
+    try:
+        result = subprocess.run(['git', '-C', str(project), *args], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.decode('utf-8', 'replace') if result.returncode == 0 else None
+
+
+def env_int(value):
+    return int(value) if value and str(value).isdigit() else None
+
+
+def github_change_id(env):
+    match = re.match(r'^refs/pull/(\d+)/', env.get('GITHUB_REF', ''))
+    if match:
+        return int(match.group(1))
+    try:
+        event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
+        return env_int(str((event.get('pull_request') or {}).get('number') or ''))
+    except (KeyError, OSError, ValueError, AttributeError):
+        return None
+
+
+def ci_context(env=None):
+    """CI provider fields from the environment; a field is None when the provider does not give it."""
+    env = os.environ if env is None else env
+    if env.get('GITHUB_ACTIONS') == 'true':
+        repo, run = env.get('GITHUB_REPOSITORY'), env.get('GITHUB_RUN_ID')
+        server = env.get('GITHUB_SERVER_URL') or 'https://github.com'
+        target = env.get('GITHUB_BASE_REF') or None
+        return {'provider': 'github', 'change_id': github_change_id(env) if target else None, 'target_branch': target,
+                'repository': repo or None, 'run_url': f'{server}/{repo}/actions/runs/{run}' if repo and run else None,
+                'actor': env.get('GITHUB_ACTOR') or None, 'base_candidates': [f'origin/{target}'] if target else []}
+    if env.get('GITLAB_CI') == 'true':
+        target = env.get('CI_MERGE_REQUEST_TARGET_BRANCH_NAME') or None
+        return {'provider': 'gitlab', 'change_id': env_int(env.get('CI_MERGE_REQUEST_IID')), 'target_branch': target,
+                'repository': env.get('CI_PROJECT_PATH') or None, 'run_url': env.get('CI_PIPELINE_URL') or None,
+                'actor': env.get('GITLAB_USER_LOGIN') or None,
+                'base_candidates': [c for c in (env.get('CI_MERGE_REQUEST_DIFF_BASE_SHA'),
+                                                f'origin/{target}' if target else None) if c]}
+    return {'provider': None, 'change_id': None, 'target_branch': None, 'repository': None, 'run_url': None,
+            'actor': None, 'base_candidates': []}
+
+
+def resolve_base(project, base, context):
+    """(base ref, merge-base sha). Raises GateError when no base ref resolves."""
+    if git_head(project) is None:
+        raise GateError(f'{project} is not a git checkout with a commit')
+    candidates = [base] if base else context['base_candidates'] + ['origin/HEAD']
+    for ref in candidates:
+        if git_out(project, 'rev-parse', '--verify', '-q', f'{ref}^{{commit}}') is None:
+            continue
+        merge_base = (git_out(project, 'merge-base', ref, 'HEAD') or '').strip()
+        if not merge_base:
+            raise GateError(f'no merge base of {ref} and HEAD; fetch the full history (fetch-depth: 0, GIT_DEPTH: 0)')
+        return ref, merge_base
+    raise GateError(f'base ref not found (tried: {", ".join(candidates)}); fetch it or pass --base <ref>')
+
+
+# `--relative`: paths relative to the project directory, and only changes inside it (a project in a subdirectory).
+DIFF = ('-c', 'core.quotePath=false', 'diff', '--relative', '--no-renames', '--no-color', '--no-ext-diff')
+HUNK = re.compile(r'^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@')
+C_ESCAPES = {'a': 7, 'b': 8, 't': 9, 'n': 10, 'v': 11, 'f': 12, 'r': 13, '"': 34, '\\': 92}
+
+
+def diff_files(project, merge_base):
+    """[(status letter, path)] from the merge base to HEAD; a rename counts as a delete and an add."""
+    out = git_out(project, *DIFF, '--name-status', '-z', merge_base, 'HEAD')
+    if out is None:
+        raise GateError('git diff failed')
+    parts = out.split('\0')
+    files = [(parts[i][:1], parts[i + 1]) for i in range(0, len(parts) - 1, 2) if parts[i]]
+    return [(s, f) for s, f in files if not f.startswith(RUNTIME_DIRS)]
+
+
+def unquote_path(text):
+    """A path of a `+++` header: git C-quotes names with special characters and adds a tab after names with spaces."""
+    text = text.rstrip('\t')
+    if not (len(text) > 1 and text[0] == text[-1] == '"'):
+        return text
+    data, i, body = bytearray(), 0, text[1:-1]
+    while i < len(body):
+        if body[i] == '\\' and i + 1 < len(body):
+            if body[i + 1:i + 4].isdigit() and len(body[i + 1:i + 4]) == 3:
+                data.append(int(body[i + 1:i + 4], 8) & 0xFF)
+                i += 4
+                continue
+            data.append(C_ESCAPES.get(body[i + 1], ord(body[i + 1])))
+            i += 2
+            continue
+        data += body[i].encode('utf-8')
+        i += 1
+    return data.decode('utf-8', 'replace')
+
+
+def added_lines(project, merge_base):
+    """{path: [(line number, text)]} of the lines that the diff adds; binary files have none.
+
+    Hunk line counts from `@@` mark where a hunk ends, so an added line that starts with `++ ` is not a header.
+    """
+    out = git_out(project, *DIFF, '-U0', '--src-prefix=a/', '--dst-prefix=b/', merge_base, 'HEAD') or ''
+    result, path, number, old_left, new_left = {}, None, 0, 0, 0
+    for line in out.split('\n'):
+        if old_left > 0 or new_left > 0:
+            if line.startswith('+'):
+                if path:
+                    result.setdefault(path, []).append((number, line[1:]))
+                number, new_left = number + 1, new_left - 1
+            elif line.startswith('-'):
+                old_left -= 1
+            elif not line.startswith('\\'):  # a context line (none with -U0), or the diff is malformed
+                old_left, new_left = old_left - 1, new_left - 1
+            continue
+        if line.startswith('+++ '):
+            name = unquote_path(line[4:])
+            path = name[2:] if name.startswith('b/') else None
+        elif line.startswith('@@'):
+            match = HUNK.match(line)
+            if match:
+                old_left = int(match.group(1) or 1)
+                number, new_left = int(match.group(2)), int(match.group(3) or 1)
+    return result
+
+
+def finding(code, severity, message, path=None, line=None):
+    return {'code': code, 'severity': severity, 'message': message, 'path': path, 'line': line}
+
+
+def secret_findings(files, added, ignore):
+    found = []
+    for status, path in files:
+        if status == 'A' and SECRET.search(path) and not glob_match(path, ignore):
+            found.append(finding('secret_added', 'block', 'the change adds a file that usually holds secrets', path))
+    for path, lines in added.items():
+        if glob_match(path, ignore):
+            continue
+        for number, text in lines:
+            kind = next((name for name, pattern in SECRET_LINES if pattern.search(text)), None)
+            if kind:  # the record names the place, never the value
+                found.append(finding('secret_added', 'block', f'an added line looks like a {kind}', path, number))
+    return found[:50]
+
+
+def docs_pages(project):
+    """{docs page: covers globs} from the `covers:` frontmatter of the tracked docs pages."""
+    pages = {}
+    for path in (git_out(project, 'ls-files', '-z', '--', 'docs') or '').split('\0'):
+        if not path.endswith('.md'):
+            continue
+        try:
+            match = DOCS_FRONT.match((project / path).read_text(encoding='utf-8'))
+        except (OSError, UnicodeDecodeError):
+            continue
+        globs, inside = [], False
+        for line in (match.group(1) if match else '').splitlines():
+            if re.match(r'^covers:\s*(\[\s*\])?\s*$', line):
+                inside = True
+            elif inside and re.match(r'^\s+-\s+', line):
+                globs.append(line.split('-', 1)[1].strip().strip('\'"'))
+            elif inside and line.strip():
+                inside = False
+        if match:
+            pages[path] = globs
+    return pages
+
+
+def docs_exempt(project, merge_base, path):
+    """True when every commit of the range that touches `path` has the `Docs-Not-Needed:` trailer (DOC-5)."""
+    out = git_out(project, 'log', f'--format=%x00%(trailers:key={DOCS_TRAILER},valueonly)', f'{merge_base}..HEAD',
+                  '--', path)
+    parts = (out or '').split('\0')[1:]
+    return bool(parts) and all(part.strip() for part in parts)
+
+
+def docs_findings(project, config, merge_base, files):
+    """DOC-4 (docs/regulation.md): a changed code path matches `covers:` of a docs page changed in the same diff."""
+    mode = config.get('docs_coverage')
+    if mode not in ('warn', 'block'):
+        return []
+    pages = docs_pages(project)
+    covers = [glob for _, path in files if path in pages for glob in pages[path]]
+    excluded = DOCS_TESTS + DOCS_NOT_CODE + tuple(str(g) for g in config.get('docs_exclude') or [])
+    found = []
+    for _, path in files:
+        if path.startswith('docs/') or glob_match(path, excluded) or glob_match(path, covers):
+            continue
+        if not docs_exempt(project, merge_base, path):
+            found.append(finding('docs_missing', mode, 'no changed docs page covers this path (DOC-4)', path))
+    return found[:50]
+
+
+def ci_record(project, base=None, commands=None, env=None):
+    """Run the gate on the diff from the merge base of `base` to HEAD; return the record. GateError on setup errors."""
+    project = Path(project)
+    config = settings(project)
+    ci_config = config.get('ci') if isinstance(config.get('ci'), dict) else {}
+    context = ci_context(env)
+    base_ref, merge_base = resolve_base(project, base, context)
+    files = diff_files(project, merge_base)
+    changed = [path for _, path in files]
+    added = added_lines(project, merge_base)
+    pack_version, profile = manifest_info(project)
+    record = {**record_base('ci'), 'changed': changed[:50], 'changed_count': len(changed), 'checks': [],
+              'head': git_head(project), 'pack_version': pack_version, 'profile': profile}
+    record['ci'] = {'provider': context['provider'], 'base_ref': base_ref, 'base_sha': merge_base,
+                    'head_sha': record['head'], 'change_id': context['change_id'],
+                    'target_branch': context['target_branch'], 'repository': context['repository'],
+                    'run_url': context['run_url'], 'actor': context['actor']}
+    findings = secret_findings(files, added, ci_config.get('secret_ignore') or [])
+    if commands is None:
+        commands = ci_config['commands'] if isinstance(ci_config.get('commands'), list) else config['commands']
+    if changed and commands:
+        os.environ['AGENTIC_GATE_BASE'] = merge_base
+        record['checks'] = [run_check(project, c) for c in commands]
+        findings += [finding('checks_failed', 'block', f"`{c['command']}` failed (exit {c['exit']})")
+                     for c in record['checks'] if c['exit'] != 0]
+    source_changed = [f for f in changed if not NOT_SOURCE.search(f)]
+    if (config['changelog'] and source_changed and (project / 'CHANGELOG.md').is_file()
+            and not any(text.strip() for _, text in added.get('CHANGELOG.md', []))):
+        findings.append(finding('changelog_missing', 'block', 'source files changed but CHANGELOG.md has no new line',
+                                'CHANGELOG.md'))
+    findings += docs_findings(project, config, merge_base, files)
+    blocking = {f['code'] for f in findings if f['severity'] == 'block'}
+    code = next((c for c in REASON_ORDER if c in blocking), 'checks_passed' if changed else 'no_changes')
+    record.update({'findings': findings, 'passed': not blocking, 'accepted': not blocking, 'reason_code': code})
+    return record
+
+
+def markdown(record):
+    """Short summary for the job log and the GitHub step summary."""
+    ci_fields = record['ci'] or {}
+    verdict = 'ACCEPTED' if record['accepted'] else 'NOT ACCEPTED'
+    change = ''
+    if ci_fields.get('change_id'):
+        change = f" · {'PR' if ci_fields.get('provider') == 'github' else 'MR'} #{ci_fields['change_id']}"
+    lines = [f"### Agentic gate: {verdict} (`{record['reason_code']}`)", '',
+             f"Base `{ci_fields.get('base_ref')}` (`{(ci_fields.get('base_sha') or '')[:12]}`) -> head "
+             f"`{(record['head'] or '')[:12]}` · {record['changed_count']} changed files{change}", '']
+    if record['checks']:
+        lines += ['| Check | Exit | Seconds |', '|---|---|---|']
+        lines += [f"| `{c['command']}` | {c['exit']} | {c['seconds']} |" for c in record['checks']] + ['']
+    for item in record['findings'][:20]:
+        where = ''
+        if item['path']:
+            where = f" `{item['path']}{':' + str(item['line']) if item['line'] else ''}`"
+        lines.append(f"- **{item['code']}** ({item['severity']}){where}: {item['message']}")
+    if len(record['findings']) > 20:
+        lines.append(f"- {len(record['findings']) - 20} more findings in the record")
+    for check in record['checks']:
+        if check['exit'] != 0 and check['tail']:
+            lines += ['', f"<details><summary><code>{check['command']}</code> output</summary>", '', '```',
+                      check['tail'], '```', '', '</details>']
+    return '\n'.join(lines).rstrip() + '\n'
+
+
+def ci(project, base=None, fmt='markdown', out=None, commands=None):
+    """CLI entry of CI mode: write the record, print the summary, return the exit code (0, 1, or 2)."""
+    try:
+        record = ci_record(project, base, commands)
+    except GateError as error:
+        print(f'agentic gate: {error}', file=sys.stderr)
+        return EXIT_ERROR
+    path = Path(out) if out else Path(project) / '.agentic/gate/last.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    summary = markdown(record)
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        try:
+            with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as handle:
+                handle.write(summary)
+        except OSError:
+            pass
+    print(json.dumps(record, ensure_ascii=False, indent=2) if fmt == 'json' else summary.rstrip('\n'))
+    return EXIT_ACCEPTED if record['accepted'] else EXIT_NOT_ACCEPTED
 
 
 def guard_reason(project, payload):
@@ -669,14 +1010,36 @@ def start(project, payload, host=None):
 
 
 EVENTS = {'stop': stop, 'guard': guard, 'start': start}
+EVENT_CHOICES = (*EVENTS, 'ci')
+
+
+def utf8_stdio():
+    """Hook payloads, hook output, and the CI summary are UTF-8; Windows Python defaults to the ANSI code page."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            try:
+                stream.reconfigure(encoding='utf-8', errors='replace')
+            except (OSError, ValueError):
+                pass
 
 
 def main(argv=None):
+    utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--event', choices=tuple(EVENTS), required=True)
+    parser.add_argument('--event', choices=EVENT_CHOICES, required=True)
     parser.add_argument('--project-dir', default='.')
     parser.add_argument('--host', choices=('claude', 'codex', 'opencode'))
+    parser.add_argument('--base', help='ci: base ref of the diff (default: from the CI environment, then origin/HEAD)')
+    parser.add_argument('--format', choices=('markdown', 'json'), default='markdown', help='ci: stdout format')
+    parser.add_argument('--out', help='ci: record path (default: .agentic/gate/last.json)')
+    parser.add_argument('--command', action='append', dest='commands', help='ci: check command (repeatable)')
     args = parser.parse_args(argv)
+    if args.event == 'ci':  # no stdin payload; a gate bug fails the job with a clear message
+        try:
+            return ci(Path(args.project_dir), args.base, args.format, args.out, args.commands)
+        except Exception as error:
+            print(f'agentic gate error: {error}', file=sys.stderr)
+            return EXIT_ERROR
     try:
         payload = json.loads(sys.stdin.read() or '{}')
     except ValueError:

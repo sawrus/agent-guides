@@ -134,10 +134,16 @@ deterministic checks.
   call, also under the build agent that auto-allows shell. A `deny` sets the effect to `deny` (OpenCode blocks
   the call and returns the reason to the agent). An `ask` turns `allow` into `ask` (OpenCode shows its permission
   prompt with the reason) and never relaxes a `deny`. Calls that an OpenCode rule already denies skip the hook.
-- Evidence: `.agentic/gate/last.json`, written on every Stop:
+- CI mode: `agentic gate --ci` runs the same runtime on the diff of a pull or merge request and exits non-zero
+  when the change is not accepted. A GitHub Action and a GitLab CI template ship with it. See
+  [quality gate in CI](../gate-ci.md).
+- Evidence: `.agentic/gate/last.json`, written on every Stop. The full record schema (`schema_version` 1, shared
+  with CI mode) is in [quality gate in CI](../gate-ci.md#record-schema). Main fields:
 
   | Field | Meaning |
   |---|---|
+  | `schema_version`, `mode` | `1`, and `stop` for the hook (`ci` for CI mode) |
+  | `findings` | `{code, severity, message, path, line}` for the blocking problem of this run, else empty |
   | `time`, `session` | Local time and host session id |
   | `changed` | Changed files (first 50), install baseline excluded |
   | `checks` | `{command, exit, seconds, tail}` per check command |

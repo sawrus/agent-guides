@@ -136,8 +136,8 @@ Enforcement:
 - `check_docs_coverage.py --report-uncovered` lists tracked code that no `covers:` glob matches (DOC-6), pages
   without `covers:`, and globs that match no file. The script takes `--repo` and `--config`, so a target project
   can run it with its own exclusions.
-- In target projects: the agentic quality gate reports DOC-4 violations as a warning. A project turns the warning
-  into a block with `"docs_coverage": "block"` in `.agent/gate.json` (planned).
+- In target projects: the agentic quality gate in CI mode (`agentic gate --ci`, [gate-ci.md](gate-ci.md)) checks
+  DOC-4 and DOC-5 when `.agent/gate.json` sets `"docs_coverage": "warn"` (findings only) or `"block"`.
 
 ## 4. How auditors use this document
 

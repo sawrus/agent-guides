@@ -117,6 +117,14 @@ Build from source (Rust toolchain required):
 make release-build && make install
 ```
 
+### Quality gate in CI
+
+`agentic gate --ci [--base <ref>]` runs the quality gate on the diff of a pull request or merge request: the
+project checks, the CHANGELOG rule, secret checks, and optional docs coverage. It writes a JSON record and exits
+`1` when the change is not accepted. The GitHub Action `sawrus/agent-guides/actions/gate` and the GitLab template
+`ci/gitlab/agentic-gate.yml` run it. The install script takes `AGENTIC_VERSION=vX.Y.Z` to install one release.
+See [quality gate in CI](gate-ci.md).
+
 ### Upgrade behavior
 
 

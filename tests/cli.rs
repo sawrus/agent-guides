@@ -320,6 +320,68 @@ fn no_args_non_interactive_exits_1_with_usage() {
         .stdout(predicate::str::contains("Usage:"));
 }
 
+/// `agentic gate --ci` runs the embedded gate runtime on the diff against a base ref (docs/gate-ci.md).
+#[test]
+fn gate_ci_exit_codes_and_record() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    std::fs::write(root.join("CHANGELOG.md"), "# Changelog\n").unwrap();
+    std::fs::write(root.join("app.py"), "x = 1\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "init"]);
+    git(&["branch", "base"]);
+    std::fs::write(root.join("app.py"), "x = 2\n").unwrap();
+    git(&["commit", "-q", "-am", "change"]);
+    let gate = |extra: &[&str]| {
+        let mut cmd = agentic(home.path());
+        cmd.env_remove("GITHUB_STEP_SUMMARY")
+            .args(["gate", "--ci", "--base", "base", "--project-dir"])
+            .arg(root)
+            .args(extra);
+        cmd
+    };
+    gate(&["--command", "git --version"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("changelog_missing"));
+    std::fs::write(root.join("CHANGELOG.md"), "# Changelog\n\n- Change x.\n").unwrap();
+    git(&["commit", "-q", "-am", "entry"]);
+    let out = gate(&["--command", "git --version", "--format", "json"])
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let record: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(record["schema_version"], json!(1));
+    assert_eq!(record["mode"], json!("ci"));
+    assert_eq!(record["reason_code"], json!("checks_passed"));
+    assert_eq!(
+        record["agentic_version"],
+        json!(format!("v{}", env!("CARGO_PKG_VERSION")))
+    );
+    assert!(root.join(".agentic/gate/last.json").is_file());
+    gate(&["--command", "git no-such-command"]).assert().code(1);
+    agentic(home.path())
+        .args(["gate", "--ci", "--base", "missing", "--project-dir"])
+        .arg(root)
+        .assert()
+        .code(2);
+    agentic(home.path()).arg("gate").assert().code(2);
+}
+
 #[test]
 fn unknown_command_exits_1() {
     let home = tempfile::tempdir().unwrap();

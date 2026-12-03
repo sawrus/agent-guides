@@ -1,5 +1,23 @@
 # Changelog
 
+## v17.2.0
+
+- The quality gate now runs in CI on pull and merge requests. Changes from background agents (Copilot coding
+  agent, Codex cloud, the Claude GitHub Action) and from people never pass through local hooks, so a team could not
+  require the gate. `agentic gate --ci [--base <ref>] [--format markdown|json]` runs the embedded gate runtime on
+  the diff from the merge base to `HEAD`: the configured checks, the CHANGELOG rule, secret checks on the diff
+  (added `.env*`, key files, private key blocks, common tokens), and DOC-4 docs coverage when `.agent/gate.json`
+  sets `docs_coverage`. It writes a JSON record, prints a markdown summary (also to `$GITHUB_STEP_SUMMARY`), and
+  exits `0` (accepted), `1` (not accepted), or `2` (setup error). It detects GitHub Actions and GitLab CI.
+- New GitHub composite action `sawrus/agent-guides/actions/gate` and GitLab CI template
+  `ci/gitlab/agentic-gate.yml`. Both install a checksum-verified release binary, run the CI gate, and keep the
+  record as an artifact.
+- The gate record has `schema_version: 1` with new keys `mode`, `time_utc`, `host`, `agent`, `agentic_version`,
+  `changed_count`, `findings`, and `ci`. Old keys keep their meaning. Stop records get the same keys.
+- The install script installs one release when `AGENTIC_VERSION=vX.Y.Z` is set.
+- New settings in `.agent/gate.json` for CI mode: `ci.commands`, `ci.secret_ignore`, `docs_coverage`,
+  `docs_exclude`. See `docs/gate-ci.md`.
+
 ## v17.1.3
 
 - Docs only; the binary is unchanged. The README now makes one point: a quality gate and guardrails for teams that

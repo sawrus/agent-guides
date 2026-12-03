@@ -2,6 +2,7 @@
 # Agentic bootstrap installer: downloads the prebuilt self-contained binary
 # from GitHub Releases for the current platform, checks it against the
 # release SHA256SUMS, and installs it via `agentic self-install`.
+# AGENTIC_VERSION=vX.Y.Z (or X.Y.Z) installs that release instead of the latest one.
 
 set -euo pipefail
 
@@ -65,10 +66,15 @@ main() {
   tmp_dir="$(mktemp -d /tmp/agentic-install.XXXXXX)"
   trap "rm -rf -- '$tmp_dir'" EXIT
 
-  log "Resolving latest release of $REPO..."
-  download "$API_URL" "$tmp_dir/release.json"
-  tag="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$tmp_dir/release.json" | head -n1)"
-  [[ -n "$tag" ]] || fail "Could not resolve latest release tag"
+  if [[ -n "${AGENTIC_VERSION:-}" && "${AGENTIC_VERSION}" != "latest" ]]; then
+    tag="v${AGENTIC_VERSION#v}"
+    [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "AGENTIC_VERSION must look like vX.Y.Z, got '$AGENTIC_VERSION'"
+  else
+    log "Resolving latest release of $REPO..."
+    download "$API_URL" "$tmp_dir/release.json"
+    tag="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$tmp_dir/release.json" | head -n1)"
+    [[ -n "$tag" ]] || fail "Could not resolve latest release tag"
+  fi
 
   url="https://github.com/$REPO/releases/download/$tag/$asset"
   log "Downloading $url"
