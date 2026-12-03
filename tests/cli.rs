@@ -3528,3 +3528,141 @@ fn repeated_opencode_install_updates_an_unedited_config_silently() {
         assert_eq!(kept["agent"]["pm"]["description"], "My PM", "{extra:?}");
     }
 }
+
+/// A tiny git project for `agentic bench`: `make test` passes when notes.txt holds `value`.
+#[cfg(unix)]
+fn bench_fixture(root: &Path) -> impl Fn(&[&str]) -> String + '_ {
+    let git = move |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    git(&["init", "-q"]);
+    std::fs::write(root.join("Makefile"), "test:\n\tgrep -q value notes.txt\n").unwrap();
+    std::fs::write(root.join("CHANGELOG.md"), "# Changelog\n").unwrap();
+    std::fs::write(root.join("notes.txt"), "base\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "init"]);
+    std::fs::create_dir_all(root.join(".agentic/bench")).unwrap();
+    std::fs::write(
+        root.join(".agentic/bench/tasks.yml"),
+        "tasks:\n  - id: note\n    prompt: |\n      Add the word value to notes.txt.\n    acceptance:\n      - make test\n    diff_contains: [value]\n",
+    )
+    .unwrap();
+    git
+}
+
+/// `agentic bench --dry-run` prints the plan and the number of agent runs, and writes nothing.
+#[cfg(unix)]
+#[test]
+fn bench_dry_run_prints_plan() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let _git = bench_fixture(repo.path());
+    let target = out.path().join("bench");
+    agentic(home.path())
+        .args(["bench", "--dry-run", "--runs", "3", "--project-dir"])
+        .arg(repo.path())
+        .arg("--out")
+        .arg(&target)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "agent runs: 6 (1 task(s) x 2 variants x 1 host(s) x 3 run(s))",
+        ))
+        .stdout(predicate::str::contains("hosts:      claude"))
+        .stdout(predicate::str::contains(
+            "- note: acceptance `make test`; 1 diff check(s)",
+        ))
+        .stdout(predicate::str::contains("Dry run: no agent was started"));
+    assert!(!target.exists());
+    // A real run without a terminal needs --yes; an out directory inside the project is refused.
+    agentic(home.path())
+        .args(["bench", "--project-dir"])
+        .arg(repo.path())
+        .arg("--out")
+        .arg(repo.path().join("out"))
+        .args(["--dry-run"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("outside the project"));
+    agentic(home.path())
+        .args(["bench", "--init", "--project-dir"])
+        .arg(repo.path())
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("add --force"));
+}
+
+/// `agentic bench` end to end with a stub agent in both variants: the stub edits notes.txt, and writes a
+/// CHANGELOG line only when it sees the installed AGENTS.md. The gate accepts only that result.
+#[cfg(unix)]
+#[test]
+fn bench_stub_agent_both_variants() {
+    let ok = std::process::Command::new("python3")
+        .args(["-c", "import sys; sys.exit(sys.version_info < (3, 11))"])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        eprintln!("skipped: agentic bench needs Python 3.11+");
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let git = bench_fixture(repo.path());
+    let head = git(&["rev-parse", "HEAD"]);
+    let stub = "echo value >> notes.txt; if [ -f AGENTS.md ]; then echo '- Add value.' >> CHANGELOG.md; fi";
+    let target = out.path().join("bench");
+    agentic(home.path())
+        .args([
+            "bench",
+            "--yes",
+            "--timeout",
+            "60",
+            "--agent-cmd",
+            stub,
+            "--project-dir",
+        ])
+        .arg(repo.path())
+        .arg("--out")
+        .arg(&target)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("| custom | plain | 1/1 |"))
+        .stdout(predicate::str::contains("| custom | agentic | 1/1 |"));
+    let report: Value =
+        serde_json::from_str(&std::fs::read_to_string(target.join("report.json")).unwrap())
+            .unwrap();
+    let cells = report["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 2);
+    let cell = |variant: &str| cells.iter().find(|c| c["variant"] == variant).unwrap();
+    assert_eq!(cell("plain")["status"], "passed");
+    assert_eq!(cell("plain")["gate"]["reason_code"], "changelog_missing");
+    assert_eq!(cell("agentic")["status"], "passed");
+    assert_eq!(cell("agentic")["gate"]["accepted"], true);
+    assert_eq!(report["difference"][0]["gate_delta"], 1.0);
+    assert!(target.join("report.md").is_file());
+    assert!(target
+        .join("runs/custom-note-agentic-r1/diff.patch")
+        .is_file());
+    // The agentic variant got the install; the plain one did not.
+    assert!(target.join("variants/agentic/AGENTS.md").is_file());
+    assert!(!target.join("variants/plain/AGENTS.md").exists());
+    // The user's checkout is unchanged: same HEAD, one branch, no worktree, no remote, only the tasks file.
+    assert_eq!(git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&["status", "--porcelain"]), "?? .agentic/\n");
+    assert_eq!(git(&["worktree", "list"]).lines().count(), 1);
+    assert_eq!(git(&["remote"]), "");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("notes.txt")).unwrap(),
+        "base\n"
+    );
+}

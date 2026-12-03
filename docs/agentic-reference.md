@@ -133,6 +133,14 @@ See [quality gate in CI](gate-ci.md).
 the breakdown by reason, mode, host, and CI provider, and the newest not accepted records. It is read-only and uses
 no network. See [team report](team-report.md).
 
+### Bench on your repository
+
+`agentic bench` runs a small A/B on your own repository: the same tasks on a clean copy of `HEAD` without agentic
+(`plain`) and with your agentic install (`agentic`). It grades each result with your acceptance commands and diff
+checks and with `agentic gate --ci`, and writes a Markdown and JSON report with pass rates and 95% intervals.
+`--dry-run` prints the plan and the number of agent runs; a real run spends tokens. See
+[bench on your repository](user-bench.md).
+
 ### Upgrade behavior
 
 

@@ -41,7 +41,7 @@ help:
 	@echo "  context-budget   - offline always-on context tokens per host (K1)"
 	@echo "  check-artifacts  - rules/skills/workflows vs docs/artifact-standard.md (ARTIFACTS_ARGS=--write-baseline|--project <dir>)"
 	@echo "  check-docs-coverage - changed code is covered by changed docs pages (BASE=origin/main)"
-	@echo "  bench-selftest   - offline check of the SDLC benchmark graders"
+	@echo "  bench-selftest   - offline check of the SDLC benchmark graders and agentic bench scoring"
 	@echo "  bench-v1         - build the v1 baseline binary from BENCH_V1_REF"
 	@echo "  bench-prepare    - create benchmark projects and installs, no model calls"
 	@echo "  bench            - real plain/v1/lean SDLC benchmark (paid, BENCH_ARGS)"
@@ -90,6 +90,7 @@ BENCH_OUT ?= .agentic-blackbox/bench
 BENCH_ARGS ?=
 bench-selftest:
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/bench_sdlc.py --selftest
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/bench_user
 
 bench-v1:
 	@test -d target/bench-v1 || git worktree add --detach target/bench-v1 $(BENCH_V1_REF)
@@ -185,7 +186,7 @@ clean:
 # --- Content tooling (areas/docs payload, unchanged from the bash era) ---
 
 lint-content:
-	PYTHONPYCACHEPREFIX=/tmp/agentic-pycache-check python3 -m py_compile extensions/codex/hooks/gate/gate.py scripts/check_plugin.py scripts/context_budget.py scripts/check_artifacts.py scripts/check_docs_coverage.py scripts/bench_sdlc.py scripts/build_docs_catalog.py scripts/lint_prompts.py scripts/lint_review_pipeline.py scripts/assess_area_quality.py \
+	PYTHONPYCACHEPREFIX=/tmp/agentic-pycache-check python3 -m py_compile extensions/codex/hooks/gate/gate.py scripts/check_plugin.py scripts/context_budget.py scripts/check_artifacts.py scripts/check_docs_coverage.py scripts/bench_sdlc.py scripts/bench_user.py scripts/build_docs_catalog.py scripts/lint_prompts.py scripts/lint_review_pipeline.py scripts/assess_area_quality.py \
 		tools/repo-scan/repo_scan.py tools/repo-scan/reposcan/*.py
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/lint_prompts.py --strict
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/lint_review_pipeline.py

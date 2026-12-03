@@ -30,7 +30,8 @@ import pilot_jev  # noqa: E402
 from pilot_jev import Meter, claude_cost, command, git, host_env, opencode_children, turn  # noqa: E402
 
 BENCH = ROOT / 'tests/bench'
-TASKS = json.loads((BENCH / 'tasks.json').read_text())
+# `agentic bench` (scripts/bench_user.py) ships this module without the fixed tasks; it uses its own tasks file.
+TASKS = json.loads((BENCH / 'tasks.json').read_text()) if (BENCH / 'tasks.json').is_file() else {}
 # `<profile>-jev` arms install the profile with JEV hooks; `lean-noreviewer` is lean without the reviewer agent (since
 # round 6 lean installs no reviewer, so the arm equals `lean`; it stays for older binaries and saved results);
 # `v1` is the frozen v1.6 binary (`make bench-v1`).
@@ -360,6 +361,50 @@ def write_result(cell, result):
     return result
 
 
+def run_agent(host, project, cell, text, seconds, reply=None, expect_changes=True, argv=None):
+    """One headless agent session in `project`, traced to `cell/trace.jsonl`: one native turn, plus at most one
+    follow-up when the agent stopped without changing anything. `argv` replaces the host CLI (a stub agent that
+    reads the prompt on stdin; no follow-up). Shared by run_cell and `agentic bench` (scripts/bench_user.py)."""
+    env, trace, server_process, server = host_env(host, project), cell / 'trace.jsonl', None, None
+    trace.write_text('')
+    native = argv is None
+    if native and host == 'opencode':
+        server_process, server = start_opencode(project, env, cell.name)
+    started = time.time()
+    meter, deadline = Meter(host, project, started), time.monotonic() + seconds
+    if native:
+        argv = command(host, project, server)
+        if host == 'claude':
+            # Account connectors (claude.ai MCP) attach unevenly between runs; keep every arm on the same tools.
+            argv = [*argv, '--strict-mcp-config']
+    stdin_prompt = not (native and host == 'codex')
+    code, reason = turn(argv + ([] if stdin_prompt else [text]), text if stdin_prompt else None, project, env, trace, meter, deadline)
+    turns = 1
+    events, final_text = trace_events(host, trace)
+    stopped_early = expect_changes and not changed_files(project)
+    quota = pilot_jev.QUOTA.search(trace.read_text(errors='replace'))
+    if native and not reason and stopped_early and not quota and time.monotonic() < deadline - 30:
+        # The coordinator stopped for approval without changing anything; answer it once.
+        followup = blackbox_jev.followup_turn(host, shutil.which(host), argv, trace)
+        if followup:
+            if reply:
+                followup = scripted_reply(followup, reply)
+            if host == 'codex':
+                # Without -m, resume falls back to the config model, which the account may not serve.
+                followup = ([followup[0][0], 'exec', 'resume', '--json', '--skip-git-repo-check',
+                             '-m', pilot_jev.COORDINATOR['codex'], *pilot_jev.codex_effort(),
+                             '-c', 'sandbox_mode="danger-full-access"', *followup[0][-2:]], None)
+            turns += 1
+            code, reason = turn(*followup, project, env, trace, meter, deadline)
+            events, final_text = trace_events(host, trace)
+    if server_process:
+        opencode_children(trace, server, env, meter)
+        pilot_jev.os.killpg(server_process.pid, signal.SIGKILL)
+    return {'exit': code, 'cap': reason, 'turns': turns, 'events': events, 'final_text': final_text,
+            'rows': meter.rows(), 'meter': meter, 'trace': trace, 'elapsed_s': round(time.time() - started, 1),
+            'quota': bool(pilot_jev.QUOTA.search(trace.read_text(errors='replace')))}
+
+
 def run_cell(host, task, mode, rep, args):
     cell = args.out / cell_name(host, task, mode, rep)
     cell.mkdir(parents=True, exist_ok=True)
@@ -369,43 +414,14 @@ def run_cell(host, task, mode, rep, args):
     if host == 'codex' and codex_untrusted(project):
         # Untrusted hooks never run, so the cell would silently measure another arm.
         return write_result(cell, base | {'status': 'harness_error', 'reason': 'codex hooks not trusted: ' + project.name})
-    env, trace, server_process, server = host_env(host, project), cell / 'trace.jsonl', None, None
-    trace.write_text('')
-    if host == 'opencode':
-        server_process, server = start_opencode(project, env, cell.name)
-    started = time.time()
-    meter, deadline = Meter(host, project, started), time.monotonic() + args.seconds
-    argv = command(host, project, server)
-    if host == 'claude':
-        # Account connectors (claude.ai MCP) attach unevenly between runs; keep every arm on the same tools.
-        argv = [*argv, '--strict-mcp-config']
-    text = TASKS[task]['prompt']
-    code, reason = turn(argv + ([text] if host == 'codex' else []), None if host == 'codex' else text, project, env, trace, meter, deadline)
-    turns = 1
-    events, final_text = trace_events(host, trace)
-    stopped_early = not changed_files(project) and not TASKS[task]['kind'].startswith('question')
-    quota = pilot_jev.QUOTA.search(trace.read_text(errors='replace'))
-    if not reason and stopped_early and not quota and time.monotonic() < deadline - 30:
-        # The coordinator stopped for approval without changing anything; answer it once.
-        followup = blackbox_jev.followup_turn(host, shutil.which(host), argv, trace)
-        if followup:
-            if TASKS[task].get('reply'):
-                followup = scripted_reply(followup, TASKS[task]['reply'])
-            if host == 'codex':
-                # Without -m, resume falls back to the config model, which the account may not serve.
-                followup = ([followup[0][0], 'exec', 'resume', '--json', '--skip-git-repo-check',
-                             '-m', pilot_jev.COORDINATOR['codex'], *pilot_jev.codex_effort(),
-                             '-c', 'sandbox_mode="danger-full-access"', *followup[0][-2:]], None)
-            turns += 1
-            code, reason = turn(*followup, project, env, trace, meter, deadline)
-            events, final_text = trace_events(host, trace)
-    if host == 'opencode':
-        opencode_children(trace, server, env, meter)
-        pilot_jev.os.killpg(server_process.pid, signal.SIGKILL)
-    elapsed = round(time.time() - started, 1)
+    spec = TASKS[task]
+    session = run_agent(host, project, cell, spec['prompt'], args.seconds, reply=spec.get('reply'),
+                        expect_changes=not spec['kind'].startswith('question'))
+    code, reason, turns, elapsed = session['exit'], session['cap'], session['turns'], session['elapsed_s']
+    events, final_text, rows, trace = session['events'], session['final_text'], session['rows'], session['trace']
+    meter = session['meter']
     if pilot_jev.QUOTA.search(trace.read_text(errors='replace')):
         return write_result(cell, base | {'status': 'quota_exhausted', 'elapsed_s': elapsed})
-    rows = meter.rows()
     measured = [r for r in rows if r.get('uncached') is not None]
     jev = pilot_jev.jev_evidence(project) if mode.endswith('-jev') else None
     reason_error = None

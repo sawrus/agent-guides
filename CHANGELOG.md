@@ -1,5 +1,15 @@
 # Changelog
 
+## v17.6.0
+
+- `agentic bench`: a small A/B of the agentic install on your own repository. It runs your tasks on a clean copy
+  of `HEAD` without agentic files (`plain`) and with the project's agentic install (`agentic`), grades each result
+  with your acceptance commands, diff checks and `agentic gate --ci`, and writes `report.md` and `report.json`
+  with pass rates, gate acceptance, 95% intervals, tokens and cost. `--init` writes three starter tasks,
+  `--dry-run` prints the plan and the number of agent runs, a real run asks for confirmation unless `--yes`.
+  Runs work in clones without a remote; the user's checkout is only read. The command reuses the SDLC benchmark
+  harness (`scripts/bench_sdlc.py`), which the binary now embeds. See `docs/user-bench.md`.
+
 ## v17.5.0
 
 - New Claude Code plugin `agentic-gate`. A Claude Code user gets the quality gate and guardrails (Stop gate,
