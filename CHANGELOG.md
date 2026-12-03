@@ -1,5 +1,15 @@
 # Changelog
 
+## v17.5.0
+
+- New Claude Code plugin `agentic-gate`. A Claude Code user gets the quality gate and guardrails (Stop gate,
+  PreToolUse guard, SessionStart notice) with no CLI install: `/plugin marketplace add sawrus/agent-guides`, then
+  `/plugin install agentic-gate@agentic`. The plugin has no rules or skills. It adds `/agentic-gate:status`.
+  When a project has both the plugin and `agentic install`, the gate runs its checks once (a test covers it).
+  `plugins/agentic-gate/hooks/gate.py` is a copy of the gate runtime: `make plugin-sync` refreshes it and the
+  plugin version, `make check-plugin` (part of `make lint`) fails when they drift. New root directory
+  `.claude-plugin/` holds the marketplace manifest. See `docs/claude-code/plugin.md`.
+
 ## v17.4.0
 
 - New command `agentic report [<path>...] [--format markdown|json] [--since <date>] [--newest <n>]`. A team lead

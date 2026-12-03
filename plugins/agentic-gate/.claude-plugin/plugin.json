@@ -1,0 +1,10 @@
+{
+  "name": "agentic-gate",
+  "version": "17.5.0",
+  "description": "Quality gate and guardrails for Claude Code: a Stop gate that runs project checks, a PreToolUse guard for secrets, force pushes and risky SQL, and a stale-checkout notice. No CLI install needed.",
+  "author": { "name": "Evgeny Isaev" },
+  "homepage": "https://github.com/sawrus/agent-guides/blob/main/docs/claude-code/plugin.md",
+  "repository": "https://github.com/sawrus/agent-guides",
+  "license": "MIT",
+  "keywords": ["quality-gate", "guardrails", "hooks"]
+}

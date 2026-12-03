@@ -32,6 +32,8 @@ tests, another skips them. One asks before it touches production, another does n
 
 ## Quick start
 
+Claude Code only, gate and guardrails only: `/plugin marketplace add sawrus/agent-guides` ([details](docs/claude-code/plugin.md)).
+
 ```bash
 npx @jetrabbits/agentic@latest          # interactive installer
 ```

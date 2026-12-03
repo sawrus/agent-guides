@@ -28,6 +28,10 @@ agentic install --project-dir <dir> --agent-os claude --areas software \
 | `.mcp.json` | Selected MCP servers (Context7, Playwright, …) | Same registry as OpenCode and Codex |
 | `.agent/{rules,skills,workflows}` | Shared copies for every host | Workflows are read from here |
 
+## Plugin (gate and guardrails only)
+
+Claude Code users can get the quality gate and guardrails without the CLI. See [Claude Code plugin](plugin.md).
+
 ## SDLC team
 
 Claude subagents cannot start other subagents. `product-owner` therefore runs as
