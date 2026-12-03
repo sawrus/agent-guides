@@ -183,6 +183,9 @@ class AcceptanceRecord(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)['decision'], 'block')
         state = json.loads((root / '.agentic/gate/state.json').read_text())
         self.assertEqual(state['c']['blocks'], 1)
+        record = last(root)
+        self.assertEqual((record['schema_version'], record['mode'], record['host'], record['session']),
+                         (1, 'stop', 'copilot', 'c'))
 
 
 class RecordSchema(unittest.TestCase):

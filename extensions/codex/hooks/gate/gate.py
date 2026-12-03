@@ -228,9 +228,9 @@ def record_base(mode, host=None):
 
 
 def tree_fingerprint(project, changed):
-    digest = hashlib.sha256((git_head(project) or '').encode())
+    digest = hashlib.sha256((git_head(project) or '').encode('utf-8'))
     for name in sorted(changed):
-        digest.update(f'\0{name}\0{file_hash(project / name)}'.encode())
+        digest.update(f'\0{name}\0{file_hash(project / name)}'.encode('utf-8'))
     return digest.hexdigest()
 
 
@@ -265,7 +265,7 @@ def lock_stale(path):
     STOP_LOCK_UNREADABLE_SECONDS (a writer killed between create and write), or after STOP_LOCK_SECONDS."""
     try:
         age = time.time() - path.stat().st_mtime
-        text = path.read_text()
+        text = path.read_text(encoding='utf-8')
     except OSError:
         return False
     if age > STOP_LOCK_SECONDS:
@@ -305,7 +305,7 @@ def stop_lock(project):
         except OSError:
             return None
         try:
-            os.write(fd, token.encode())
+            os.write(fd, token.encode('utf-8'))
         finally:
             os.close(fd)
         return path, token
@@ -317,7 +317,7 @@ def release_lock(lock):
         return
     path, token = lock
     try:
-        if path.read_text() == token:
+        if path.read_text(encoding='utf-8') == token:
             path.unlink()
     except OSError:
         pass
