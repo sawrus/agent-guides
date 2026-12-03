@@ -195,7 +195,7 @@ the merge request pipeline, so a failed gate blocks the merge.
 
 The record is one JSON object. CI mode and the Stop hook write the same schema; `mode` tells them apart. Every key
 is always present (an unknown value is `null`). Version 1 adds keys to the earlier `last.json` and keeps all old
-keys with their meaning. A later `agentic report` command aggregates these records, so a change that renames or
+keys with their meaning. [`agentic report`](team-report.md) aggregates these records, so a change that renames or
 removes a key, or changes its meaning, needs a new `schema_version`.
 
 | Key | Type | Meaning |

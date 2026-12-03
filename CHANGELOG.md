@@ -1,5 +1,15 @@
 # Changelog
 
+## v17.4.0
+
+- New command `agentic report [<path>...] [--format markdown|json] [--since <date>] [--newest <n>]`. A team lead
+  can now see whether agent work passes the gate across the team. The command reads gate records (CI artifacts of
+  `agentic gate --ci` and `.agentic/gate/last.json` files) and prints totals, the acceptance rate, counts by
+  reason code, mode, host, and CI provider, the top finding codes, and the newest not accepted records with the
+  change id and run URL. It skips files that are not gate records and records with an unknown `schema_version`
+  (with a warning). It is read-only and uses no network. The record format does not change. See
+  `docs/team-report.md`.
+
 ## v17.3.0
 
 - New host GitHub Copilot: `agentic install --agent-os copilot` (also in the TUI host list). Copilot is the agent

@@ -21,7 +21,8 @@ tests, another skips them. One asks before it touches production, another does n
 - **One "done" for every agent.** When an agent stops, the gate runs `make test` and `make lint` (or your own
   commands), asks for a CHANGELOG line, and records the result in `.agentic/gate/last.json`.
   [Details](docs/agentic-v2-lean/README.md#quality-gate). Run the same gate on every pull or merge request with the
-  GitHub Action or the GitLab CI template: [gate in CI](docs/gate-ci.md).
+  GitHub Action or the GitLab CI template: [gate in CI](docs/gate-ci.md). See the acceptance rate of a team with
+  `agentic report`: [team report](docs/team-report.md).
 - **Guardrails.** The gate asks before `kubectl`, `helm` or `oc` on a `prod` context. It blocks write SQL on a
   non-local database, access to `.env*` files and private keys, `git push --force`, and recursive deletes outside
   the project. [Details](docs/agentic-v2-lean/README.md#quality-gate).

@@ -382,6 +382,97 @@ fn gate_ci_exit_codes_and_record() {
     agentic(home.path()).arg("gate").assert().code(2);
 }
 
+/// `agentic report` summarizes gate records and skips garbage (docs/team-report.md).
+#[test]
+fn report_summarizes_records() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let write = |name: &str, body: &str| {
+        let p = root.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    };
+    write(
+        "a/ok.json",
+        r#"{"schema_version":1,"mode":"stop","time_utc":"2026-11-01T10:00:00Z","host":"codex",
+            "reason_code":"checks_passed","accepted":true,"findings":[],"ci":null}"#,
+    );
+    write(
+        "b/failed.json",
+        r#"{"schema_version":1,"mode":"ci","time_utc":"2026-11-02T10:00:00Z","host":null,
+            "reason_code":"checks_failed","accepted":false,
+            "findings":[{"code":"check_failed","severity":"block"}],
+            "ci":{"provider":"github","repository":"o/r","change_id":12,"run_url":"https://example.com/run/1"}}"#,
+    );
+    write(
+        "b/secret.json",
+        r#"{"schema_version":1,"mode":"ci","time_utc":"2026-11-03T10:00:00Z","host":null,
+            "reason_code":"secret_added","accepted":false,
+            "findings":[{"code":"secret_added","severity":"block"}],
+            "ci":{"provider":"gitlab","repository":"g/p","change_id":5,"run_url":"https://gitlab.example.com/p/1"}}"#,
+    );
+    write(
+        "old.json",
+        r#"{"time":"2026-10-01T09:00:00","host":"claude","reason_code":"checks_passed","accepted":true}"#,
+    );
+    write("garbage.json", "{ not json");
+    write("other.json", r#"{"schema_version":1,"name":"baseline"}"#);
+    write(
+        "future.json",
+        r#"{"schema_version":9,"reason_code":"x","accepted":true}"#,
+    );
+
+    let out = agentic(home.path())
+        .arg("report")
+        .arg(root)
+        .args(["--format", "json"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("garbage.json"))
+        .stderr(predicate::str::contains("future.json"))
+        .get_output()
+        .stdout
+        .clone();
+    let r: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(r["records"], json!(4));
+    assert_eq!(r["accepted"], json!(2));
+    assert_eq!(r["not_accepted"], json!(2));
+    assert_eq!(r["acceptance_rate"], json!(50.0));
+    assert_eq!(r["skipped"], json!(3));
+    assert_eq!(r["by_reason_code"]["secret_added"], json!(1));
+    assert_eq!(r["by_mode"]["ci"], json!(2));
+    assert_eq!(r["by_host"]["codex"], json!(1));
+    assert_eq!(r["by_ci_provider"]["github"], json!(1));
+    assert_eq!(r["by_ci_provider"]["gitlab"], json!(1));
+    assert_eq!(
+        r["newest_not_accepted"][0]["reason_code"],
+        json!("secret_added")
+    );
+    assert_eq!(r["newest_not_accepted"][1]["change_id"], json!(12));
+
+    agentic(home.path())
+        .arg("report")
+        .arg(root)
+        .args(["--since", "2026-11-02", "--newest", "1"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Acceptance rate: 0.0%"))
+        .stdout(predicate::str::contains("`secret_added`"))
+        .stdout(predicate::str::contains("https://gitlab.example.com/p/1"))
+        .stdout(predicate::str::contains("https://example.com/run/1").not());
+
+    agentic(home.path())
+        .args(["report", "--format", "xml"])
+        .assert()
+        .code(2);
+    agentic(home.path())
+        .current_dir(root)
+        .args(["report", "missing-dir"])
+        .assert()
+        .code(2);
+}
+
 #[test]
 fn unknown_command_exits_1() {
     let home = tempfile::tempdir().unwrap();
