@@ -405,6 +405,20 @@ class CiGate(unittest.TestCase):
         argv = ['python3', script, '--event', 'ci', '--project-dir', str(root), *args]
         return subprocess.run(argv, capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
 
+    def test_output_is_utf8_under_an_ansi_code_page(self):
+        """Windows Python writes cp1252 by default; the summary (`·`, paths) and hook output must stay UTF-8."""
+        root = branch(GREEN)
+        commit(root, {'über.py': 'x = 1\n', 'CHANGELOG.md': ENTRY})
+        script = str(Path(gate.__file__).resolve())
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('GITHUB_', 'GITLAB', 'CI_', 'PYTHONUTF8'))}
+        env['PYTHONIOENCODING'] = 'cp1252'
+        expected = {'markdown': '· 2 changed files', 'json': '"über.py"'}
+        for fmt, text in expected.items():
+            result = subprocess.run(['python3', script, '--event', 'ci', '--project-dir', str(root), '--base', 'main',
+                                     '--format', fmt], capture_output=True, env=env, stdin=subprocess.DEVNULL)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(text, result.stdout.decode('utf-8'))
+
     def test_main_exit_codes_record_and_summary(self):
         root = branch(GREEN)
         commit(root, {'app.py': 'x = 2\n'})

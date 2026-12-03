@@ -101,7 +101,7 @@ MAX_SCRIPTS = 8
 
 def settings(project):
     try:
-        data = json.loads((project / '.agent/gate.json').read_text())
+        data = json.loads((project / '.agent/gate.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         data = {}
     if 'commands' not in data:
@@ -114,7 +114,7 @@ def settings(project):
 
 def make_targets(project):
     try:
-        text = (project / 'Makefile').read_text()
+        text = (project / 'Makefile').read_text(encoding='utf-8')
     except OSError:
         return set()
     return set(re.findall(r'^([A-Za-z][\w-]*)\s*:(?!=)', text, re.M))
@@ -134,7 +134,7 @@ def changed_files(project):
 
 def install_baseline(project):
     try:
-        files = json.loads((project / '.agentic/gate/baseline.json').read_text()).get('files')
+        files = json.loads((project / '.agentic/gate/baseline.json').read_text(encoding='utf-8')).get('files')
     except (OSError, ValueError, AttributeError):
         return {}
     return files if isinstance(files, dict) else {}
@@ -162,7 +162,8 @@ def changelog_updated(project, changed):
 def run_check(project, command):
     started = time.monotonic()
     try:
-        result = subprocess.run(command, shell=True, cwd=project, capture_output=True, text=True, timeout=CHECK_TIMEOUT)
+        result = subprocess.run(command, shell=True, cwd=project, capture_output=True, text=True, encoding='utf-8',
+                                errors='replace', timeout=CHECK_TIMEOUT)
         code, output = result.returncode, result.stdout + result.stderr
     except subprocess.TimeoutExpired:
         code, output = 124, f'timed out after {CHECK_TIMEOUT}s'
@@ -176,7 +177,7 @@ def state_path(project):
 
 def load_state(project):
     try:
-        return json.loads(state_path(project).read_text())
+        return json.loads(state_path(project).read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return {}
 
@@ -185,7 +186,7 @@ def save(project, name, data):
     path = project / '.agentic/gate' / name
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n')
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     except OSError:
         pass
 
@@ -202,7 +203,7 @@ def git_head(project):
 def manifest_info(project):
     """Pack version and profile from the installer manifest `.agentic.json`; None when absent."""
     try:
-        data = json.loads((project / '.agentic.json').read_text())
+        data = json.loads((project / '.agentic.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return None, None
     if not isinstance(data, dict):
@@ -337,7 +338,7 @@ def github_change_id(env):
     if match:
         return int(match.group(1))
     try:
-        event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text())
+        event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
         return env_int(str((event.get('pull_request') or {}).get('number') or ''))
     except (KeyError, OSError, ValueError, AttributeError):
         return None
@@ -592,8 +593,6 @@ def ci(project, base=None, fmt='markdown', out=None, commands=None):
                 handle.write(summary)
         except OSError:
             pass
-    if hasattr(sys.stdout, 'reconfigure'):  # a Windows runner console may not encode every path character
-        sys.stdout.reconfigure(errors='replace')
     print(json.dumps(record, ensure_ascii=False, indent=2) if fmt == 'json' else summary.rstrip('\n'))
     return EXIT_ACCEPTED if record['accepted'] else EXIT_NOT_ACCEPTED
 
@@ -1014,7 +1013,18 @@ EVENTS = {'stop': stop, 'guard': guard, 'start': start}
 EVENT_CHOICES = (*EVENTS, 'ci')
 
 
+def utf8_stdio():
+    """Hook payloads, hook output, and the CI summary are UTF-8; Windows Python defaults to the ANSI code page."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            try:
+                stream.reconfigure(encoding='utf-8', errors='replace')
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv=None):
+    utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--event', choices=EVENT_CHOICES, required=True)
     parser.add_argument('--project-dir', default='.')

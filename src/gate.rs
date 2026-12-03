@@ -214,6 +214,9 @@ pub fn run_ci_cli(rest: &[String]) -> crate::Result<()> {
         .arg(&script)
         .args(&args)
         .env("AGENTIC_RUNTIME_VERSION", crate::app_version_label())
+        // UTF-8 stdio and files also on Windows, where Python defaults to the ANSI code page.
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
         .stdin(std::process::Stdio::null())
         .status();
     let status = match status {
