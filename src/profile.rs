@@ -400,11 +400,11 @@ pub fn skips_extension_file(app: &App, src_rel: &str, rel: &str) -> bool {
     if host == "codex" && rel.starts_with("skills/") {
         return true;
     }
-    let Some(name) = rel
-        .strip_prefix("agents/")
-        .and_then(|file| file.rsplit_once('.'))
-        .map(|(stem, _)| stem)
-    else {
+    // Copilot agent files end in `.agent.md`.
+    let Some(name) = rel.strip_prefix("agents/").and_then(|file| {
+        file.strip_suffix(".agent.md")
+            .or_else(|| file.rsplit_once('.').map(|(stem, _)| stem))
+    }) else {
         return false;
     };
     is_role(name) && !resolve(app, host).has_agent(name)
@@ -707,6 +707,17 @@ mod tests {
             &app,
             "extensions/codex",
             "skills/agentic-profile/SKILL.md"
+        ));
+        assert!(!skips_extension_file(
+            &app,
+            "extensions/copilot",
+            "agents/explorer.agent.md"
+        ));
+        app.install_profile = TEAM.into();
+        assert!(skips_extension_file(
+            &app,
+            "extensions/copilot",
+            "agents/explorer.agent.md"
         ));
     }
 

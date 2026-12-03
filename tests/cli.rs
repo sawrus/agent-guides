@@ -947,6 +947,142 @@ fn kilocode_and_cursor_layout() {
     assert!(project.path().join(".agent/rules").is_dir());
 }
 
+fn copilot_install(home: &Path, project: &Path, extra: &[&str]) {
+    agentic(home)
+        .env_remove("AGENTIC_PROFILE")
+        .args(["install", "--project-dir"])
+        .arg(project)
+        .args([
+            "--agent-os",
+            "copilot",
+            "--areas",
+            "software",
+            "--specializations",
+            "software.general",
+            "--no-doctor",
+        ])
+        .args(extra)
+        .assert()
+        .success();
+}
+
+#[test]
+fn copilot_install_writes_native_layout() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let p = project.path();
+    std::fs::create_dir_all(p.join(".github/workflows")).unwrap();
+    std::fs::write(p.join(".github/workflows/ci.yml"), "on: push\n").unwrap();
+    copilot_install(home.path(), p, &[]);
+
+    let instructions = std::fs::read_to_string(p.join(".github/copilot-instructions.md")).unwrap();
+    assert!(instructions.contains("Follow `AGENTS.md` at the repository root"));
+    let rule =
+        std::fs::read_to_string(p.join(".github/instructions/makefile-guide.instructions.md"))
+            .unwrap();
+    assert!(rule.contains("applyTo: \"Makefile,**/Makefile,**/*.mk\""));
+    // `trigger: manual` rules stay on demand in `.agent/rules/`.
+    assert!(!p
+        .join(".github/instructions/git-workflow-guide.instructions.md")
+        .exists());
+    assert!(p.join(".agent/rules/git-workflow-guide.md").is_file());
+    let explorer = std::fs::read_to_string(p.join(".github/agents/explorer.agent.md")).unwrap();
+    assert!(explorer.contains("tools: ['read', 'search']"));
+    assert!(p.join(".agent/workflows/develop-feature.md").is_file());
+    assert!(!p.join(".github/prompts").exists());
+    assert!(!p.join(".copilot").exists());
+    let hooks: Value = serde_json::from_str(
+        &std::fs::read_to_string(p.join(".github/hooks/agentic-gate.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(hooks["hooks"]["agentStop"][0]["bash"]
+        .as_str()
+        .unwrap()
+        .contains("--host copilot --event stop"));
+    assert!(p.join(".agent/gate/gate.py").is_file());
+    assert!(p.join("AGENTS.md").is_file());
+    assert_eq!(
+        std::fs::read_to_string(p.join(".github/workflows/ci.yml")).unwrap(),
+        "on: push\n"
+    );
+    let manifest = manifest_json(p);
+    let paths: Vec<&str> = manifest["managed_files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["path"].as_str())
+        .collect();
+    for rel in [
+        ".github/copilot-instructions.md",
+        ".github/agents/explorer.agent.md",
+        ".github/hooks/agentic-gate.json",
+        ".github/instructions/makefile-guide.instructions.md",
+    ] {
+        assert!(paths.contains(&rel), "{rel}");
+    }
+    assert!(!paths.contains(&".github/workflows/ci.yml"));
+
+    // `--disable-gate` removes the unchanged hook file and the runtime.
+    copilot_install(home.path(), p, &["--disable-gate"]);
+    assert!(!p.join(".github/hooks/agentic-gate.json").exists());
+    assert!(!p.join(".agent/gate/gate.py").exists());
+}
+
+#[test]
+fn copilot_keeps_existing_instructions_and_upgrade_keeps_edits() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let p = project.path();
+    std::fs::create_dir_all(p.join(".github")).unwrap();
+    std::fs::write(p.join(".github/copilot-instructions.md"), "# Ours\n").unwrap();
+    copilot_install(home.path(), p, &[]);
+    assert_eq!(
+        std::fs::read_to_string(p.join(".github/copilot-instructions.md")).unwrap(),
+        "# Ours\n"
+    );
+
+    let rule = p.join(".github/instructions/makefile-guide.instructions.md");
+    let mut text = std::fs::read_to_string(&rule).unwrap();
+    text.push_str("\n- Local convention: run `make ci` before a push.\n");
+    std::fs::write(&rule, text).unwrap();
+    sync_upgrade(p, home.path(), false).assert().success();
+    assert!(std::fs::read_to_string(&rule)
+        .unwrap()
+        .contains("Local convention"));
+    assert_eq!(
+        std::fs::read_to_string(p.join(".github/copilot-instructions.md")).unwrap(),
+        "# Ours\n"
+    );
+    sync_upgrade(p, home.path(), false)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("already up to date"));
+}
+
+/// Dropping Copilot from the saved hosts removes its unchanged files on upgrade and keeps edited ones.
+#[test]
+fn upgrade_without_copilot_removes_its_unchanged_files() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let p = project.path();
+    install_upgrade_fixture(p, home.path(), "codex,copilot");
+    let explorer = p.join(".github/agents/explorer.agent.md");
+    let mut text = std::fs::read_to_string(&explorer).unwrap();
+    text.push_str("\n- Local note.\n");
+    std::fs::write(&explorer, text).unwrap();
+    let mut manifest = manifest_json(p);
+    manifest["settings"]["agent_os"] = json!(["codex"]);
+    std::fs::write(p.join(".agentic.json"), manifest.to_string()).unwrap();
+    sync_upgrade(p, home.path(), false).assert().success();
+    assert!(!p.join(".github/copilot-instructions.md").exists());
+    assert!(!p.join(".github/hooks/agentic-gate.json").exists());
+    assert!(!p
+        .join(".github/instructions/makefile-guide.instructions.md")
+        .exists());
+    assert!(explorer.is_file(), "edited file stays");
+    assert!(p.join(".codex/agents/explorer.toml").is_file());
+}
+
 // Internal sync exercises the project transaction without a GitHub network request.
 fn sync_upgrade(
     project: &std::path::Path,

@@ -1,7 +1,8 @@
 //! Quality gate. Claude Code and Codex call the shared runtime from native Stop,
 //! PreToolUse, and SessionStart (stale-checkout notice) hooks; the OpenCode
-//! plugin forwards to the same runtime. On by default; `--disable-gate` removes
-//! the managed hook groups and the runtime.
+//! plugin forwards to the same runtime. GitHub Copilot calls it from an
+//! `agentStop` hook in its own file `.github/hooks/agentic-gate.json`. On by
+//! default; `--disable-gate` removes the managed hook groups and the runtime.
 
 use crate::app::App;
 use crate::hookmerge::{self, HookSet};
@@ -15,6 +16,9 @@ pub const OPENCODE_PLUGIN_REL: &str = "plugins/agentic-gate.ts";
 const BASELINE_REL: &str = ".agentic/gate/baseline.json";
 const CLAUDE_OWNERSHIP: &str = ".agentic/claude-gate-hook-entries.json";
 const CODEX_OWNERSHIP: &str = ".agentic/codex-gate-hook-entries.json";
+/// Copilot reads every `.github/hooks/*.json`; agentic owns this whole file.
+pub const COPILOT_HOOKS_REL: &str = ".github/hooks/agentic-gate.json";
+const COPILOT_HOOKS_SOURCE: &str = "generated:copilot-gate-hooks";
 /// Project checks may take minutes; the gate bounds each command itself.
 const STOP_TIMEOUT: u64 = 900;
 const GUARD_TIMEOUT: u64 = 10;
@@ -29,9 +33,10 @@ pub fn enabled(app: &App) -> bool {
 
 fn command(host: &str, event: &str) -> String {
     if host == "claude" {
-        // Claude may run hooks from a subdirectory; anchor them to the project root.
+        // Claude may run hooks from a subdirectory; anchor them to the project root. VS Code Copilot also
+        // runs `.claude/settings.json` hooks and may not set the variable: then the hook cwd is the root.
         return format!(
-            "{} \"$CLAUDE_PROJECT_DIR/{RUNTIME_REL}\" --host claude --event {event} --project-dir \"$CLAUDE_PROJECT_DIR\"",
+            "{} \"${{CLAUDE_PROJECT_DIR:-.}}/{RUNTIME_REL}\" --host claude --event {event} --project-dir \"${{CLAUDE_PROJECT_DIR:-.}}\"",
             hookmerge::python()
         );
     }
@@ -92,6 +97,42 @@ fn hook_sets() -> [HookSet<'static>; 2] {
     ]
 }
 
+/// Copilot hooks file (docs.github.com, "Hooks configuration"): `agentStop` runs the Stop gate, and its
+/// `{"decision": "block", "reason": ...}` output makes Copilot continue with the reason as the prompt.
+/// Copilot has no SessionStart context output and a different PreToolUse output, so only Stop runs.
+fn copilot_hooks() -> String {
+    let command = |python: &str| format!("{python} {RUNTIME_REL} --host copilot --event stop");
+    crate::markers::to_pretty_json(&serde_json::json!({
+        "version": 1,
+        "hooks": {
+            "agentStop": [{
+                "type": "command",
+                "bash": command("python3"),
+                "powershell": command("python"),
+                "cwd": ".",
+                "timeoutSec": STOP_TIMEOUT,
+            }],
+        },
+    }))
+}
+
+fn install_copilot(app: &mut App, project: &Path, on: bool) -> crate::Result<()> {
+    let path = project.join(COPILOT_HOOKS_REL);
+    if on && app.selected_agent_os_contains("copilot") {
+        return crate::manifest::write_managed_file_unmarked(
+            app,
+            &copilot_hooks(),
+            &path,
+            COPILOT_HOOKS_SOURCE,
+            "internal",
+        );
+    }
+    if !app.dry_run && path.is_file() && crate::manifest::is_managed(app, COPILOT_HOOKS_REL) {
+        crate::legacy::remove_if_unmodified(app, project, COPILOT_HOOKS_REL, "Copilot gate hooks")?;
+    }
+    Ok(())
+}
+
 pub fn install(app: &mut App, project: &Path) -> crate::Result<()> {
     let on = enabled(app);
     for (set, host) in hook_sets().iter().zip(["claude", "codex"]) {
@@ -100,7 +141,8 @@ pub fn install(app: &mut App, project: &Path) -> crate::Result<()> {
             hookmerge::sync(app, project, set, on && selected)?;
         }
     }
-    let hosts = ["claude", "codex", "opencode"]
+    install_copilot(app, project, on)?;
+    let hosts = ["claude", "codex", "opencode", "copilot"]
         .iter()
         .any(|h| app.selected_agent_os_contains(h));
     let path = project.join(RUNTIME_REL);
@@ -296,6 +338,11 @@ mod tests {
             START_MATCHER
         );
         assert!(claude.contains("--event start"));
+        let stop = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(stop.contains("\"${CLAUDE_PROJECT_DIR:-.}/.agent/gate/gate.py\""));
+        assert!(stop.ends_with("--project-dir \"${CLAUDE_PROJECT_DIR:-.}\""));
         let codex = std::fs::read_to_string(p.join(".codex/hooks.json")).unwrap();
         assert!(codex.contains(RUNTIME_REL) && codex.contains("--event start"));
         let owned = std::fs::read_to_string(p.join(CLAUDE_OWNERSHIP)).unwrap();
@@ -305,6 +352,34 @@ mod tests {
         install(&mut a, p).unwrap();
         let claude = std::fs::read_to_string(p.join(".claude/settings.json")).unwrap();
         assert!(!claude.contains(RUNTIME_REL));
+    }
+
+    #[test]
+    fn copilot_gate_hook_file_follows_enablement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path();
+        let mut a = app(p, &["copilot"]);
+        install(&mut a, p).unwrap();
+        crate::manifest::write_agentic_manifest(&mut a, p).unwrap();
+        let hooks: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(p.join(COPILOT_HOOKS_REL)).unwrap())
+                .unwrap();
+        assert_eq!(hooks["version"], 1);
+        let stop = &hooks["hooks"]["agentStop"][0];
+        assert_eq!(stop["type"], "command");
+        assert!(stop["bash"]
+            .as_str()
+            .unwrap()
+            .ends_with(".agent/gate/gate.py --host copilot --event stop"));
+        assert_eq!(stop["timeoutSec"], STOP_TIMEOUT);
+        assert!(p.join(RUNTIME_REL).is_file());
+        assert!(!p.join(".claude/settings.json").exists());
+
+        let mut off = app(p, &["copilot"]);
+        off.gate_enabled = Some(false);
+        install(&mut off, p).unwrap();
+        assert!(!p.join(COPILOT_HOOKS_REL).exists());
+        assert!(!p.join(RUNTIME_REL).exists());
     }
 
     /// A release without SessionStart left Stop and PreToolUse ownership records; an upgrade adds

@@ -5,11 +5,17 @@ use crate::manifest::write_file_with_agentic_marker;
 use crate::ui;
 use std::path::{Path, PathBuf};
 
+/// Copilot path-specific instructions directory.
+pub const COPILOT_RULES: &str = ".github/instructions";
+
 /// Destination directory for a bucket per agent OS ("-" means skip).
 pub fn get_dest_dir(agent_os: &str, bucket: &str) -> String {
     let mapping: Option<[&str; 3]> = match agent_os {
         "opencode" => Some([".opencode/rules", ".opencode/skills", ".opencode/commands"]),
         "cursor" => Some([".cursor/rules", ".cursor/skills", "-"]),
+        // Copilot reads `.github/instructions/*.instructions.md` (copydir renames the rules) and the shared
+        // `.agents/skills`; workflows stay in `.agent/workflows` (prompt files run only in a deprecated harness).
+        "copilot" => Some([COPILOT_RULES, ".agents/skills", "-"]),
         // Codex discovers skills only in `.agents/skills`; rules stay in `.agent/rules`.
         "codex" => Some([".agent/rules", ".agents/skills", ".agent/workflows"]),
         // Workflows stay in .agent/workflows; .claude/commands holds thin wrappers.
@@ -331,6 +337,9 @@ mod tests {
         assert_eq!(get_dest_dir("opencode", "workflows"), ".opencode/commands");
         assert_eq!(get_dest_dir("cursor", "skills"), ".cursor/skills");
         assert_eq!(get_dest_dir("cursor", "workflows"), "-");
+        assert_eq!(get_dest_dir("copilot", "rules"), ".github/instructions");
+        assert_eq!(get_dest_dir("copilot", "skills"), ".agents/skills");
+        assert_eq!(get_dest_dir("copilot", "workflows"), "-");
         assert_eq!(get_dest_dir("kilocode", "workflows"), ".kilocode/workflows");
         assert_eq!(get_dest_dir("antigravity", "rules"), ".kilocode/rules");
         assert_eq!(get_dest_dir("default", "rules"), ".agent/rules");

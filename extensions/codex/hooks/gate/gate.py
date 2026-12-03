@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Agentic quality gate for Claude Code, Codex, and OpenCode (docs/agentic-v2-lean/README.md).
+"""Agentic quality gate for Claude Code, Codex, OpenCode, and GitHub Copilot (Stop only; docs/agentic-v2-lean/README.md).
 
 `--event stop`: when the working tree changed since install (`.agentic/gate/baseline.json` holds the hashes of
 files that were uncommitted then), run the project checks; on failure ask the agent to continue
 with the output (Stop `{"decision": "block", "reason": ...}`). It also asks once for a CHANGELOG entry when
 source files changed. Every Stop writes `.agentic/gate/last.json` with `accepted` and `reason_code`.
+One stop can reach the gate twice (VS Code Copilot also runs the `.claude/settings.json` hooks): a second stop
+within `STOP_REUSE_SECONDS` of the last one, on the same tree, gets the same answer without new checks or counts.
 `--event guard`: deny secret reads, force pushes, and recursive deletes outside the project (PreToolUse
 `permissionDecision: deny`); ask the user before commands that touch production (`guard.confirm`). Codex hooks
 cannot ask, so on Codex a confirm rule denies. The database guard reads the Bash command, its heredocs, and the
@@ -41,6 +43,10 @@ FORCE_PUSH = re.compile(r'\bgit\s+push\b.*(\s--force(?!-with-lease)\b|\s-f\b)')
 RECURSIVE_RM = re.compile(r'\brm\s+(-\w*r\w*f\w*|-\w*f\w*r\w*|--recursive)\b')
 CHECK_TIMEOUT = 600
 SCHEMA_VERSION = 1
+STOP_REUSE_SECONDS = float(os.environ.get('AGENTIC_GATE_STOP_REUSE_SECONDS') or 10)  # tests set 0
+STOP_LOCK_SECONDS = 960  # longer than the 900 s Stop hook timeout: an older lock is stale
+STOP_LOCK_WAIT_SECONDS = 300  # a live owner: wait this long, then run without the lock
+STOP_LOCK_UNREADABLE_SECONDS = 30  # a lock without a readable owner PID
 TAIL_LINES = 40
 KUBE_TOOLS = ('kubectl', 'helm', 'oc')
 KUBE_CONTEXT_FLAGS = ('--context', '--kube-context')
@@ -221,10 +227,127 @@ def record_base(mode, host=None):
             'ci': None}
 
 
+def tree_fingerprint(project, changed):
+    digest = hashlib.sha256((git_head(project) or '').encode('utf-8'))
+    for name in sorted(changed):
+        digest.update(f'\0{name}\0{file_hash(project / name)}'.encode('utf-8'))
+    return digest.hexdigest()
+
+
+def process_alive(pid):
+    """True while process `pid` runs. Windows: os.kill(pid, 0) would send CTRL_C_EVENT, so ask the kernel."""
+    if pid <= 0:
+        return False
+    if os.name == 'nt':
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return kernel.GetLastError() == 5  # ERROR_ACCESS_DENIED: it exists
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def lock_stale(path):
+    """A lock is stale when its owner process is gone, when it has no readable owner after
+    STOP_LOCK_UNREADABLE_SECONDS (a writer killed between create and write), or after STOP_LOCK_SECONDS."""
+    try:
+        age = time.time() - path.stat().st_mtime
+        text = path.read_text(encoding='utf-8')
+    except OSError:
+        return False
+    if age > STOP_LOCK_SECONDS:
+        return True
+    try:
+        pid = int(json.loads(text)['pid'])
+    except (ValueError, KeyError, TypeError):
+        return age > STOP_LOCK_UNREADABLE_SECONDS
+    return not process_alive(pid)
+
+
+def stop_lock(project):
+    """Serialize stops of one project; a parallel duplicate waits and then reuses the result. A lock of a killed
+    stop is taken at once. While a live owner holds the lock, wait at most STOP_LOCK_WAIT_SECONDS, then go on
+    without the lock, so the hook never outlives the host timeout because of the lock. Returns (path, token)."""
+    path = project / '.agentic/gate/stop.lock'
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    token = json.dumps({'pid': os.getpid(), 'started': time.time()})
+    deadline = time.time() + STOP_LOCK_WAIT_SECONDS
+    while True:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            if lock_stale(path):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                continue
+            if time.time() > deadline:
+                return None
+            time.sleep(0.2)
+            continue
+        except OSError:
+            return None
+        try:
+            os.write(fd, token.encode('utf-8'))
+        finally:
+            os.close(fd)
+        return path, token
+
+
+def release_lock(lock):
+    """Remove the lock only while it is still ours (a waiter may have taken over a stale one)."""
+    if not lock:
+        return
+    path, token = lock
+    try:
+        if path.read_text(encoding='utf-8') == token:
+            path.unlink()
+    except OSError:
+        pass
+
+
 def stop(project, payload, host=None):
+    lock = stop_lock(project)
+    try:
+        fingerprint = tree_fingerprint(project, changed_files(project))
+        recent = load_state(project).get('_last_stop')
+        if (isinstance(recent, dict) and not recent.get('reused') and recent.get('fingerprint') == fingerprint
+                and 0 <= time.time() - recent.get('finished', 0) <= STOP_REUSE_SECONDS):
+            state = load_state(project)
+            state['_last_stop'] = {**recent, 'reused': True}
+            save(project, 'state.json', state)
+            return recent.get('result') or {}
+        result = stop_once(project, payload, host)
+        state = load_state(project)
+        state['_last_stop'] = {'fingerprint': tree_fingerprint(project, changed_files(project)),
+                               'finished': time.time(), 'result': result}
+        save(project, 'state.json', state)
+        return result
+    finally:
+        release_lock(lock)
+
+
+def stop_once(project, payload, host=None):
     config = settings(project)
     changed = changed_files(project)
-    session = str(payload.get('session_id') or 'default')
+    session = str(payload.get('session_id') or payload.get('sessionId') or 'default')  # Copilot: sessionId
     state = load_state(project)
     record = state.get(session, {'blocks': 0, 'changelog_asked': False})
     pack_version, profile = manifest_info(project)
@@ -1028,7 +1151,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--event', choices=EVENT_CHOICES, required=True)
     parser.add_argument('--project-dir', default='.')
-    parser.add_argument('--host', choices=('claude', 'codex', 'opencode'))
+    parser.add_argument('--host', choices=('claude', 'codex', 'opencode', 'copilot'))
     parser.add_argument('--base', help='ci: base ref of the diff (default: from the CI environment, then origin/HEAD)')
     parser.add_argument('--format', choices=('markdown', 'json'), default='markdown', help='ci: stdout format')
     parser.add_argument('--out', help='ci: record path (default: .agentic/gate/last.json)')

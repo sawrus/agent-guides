@@ -901,20 +901,28 @@ pub fn host_skill_dirs(app: &App) -> Vec<(String, String)> {
         .chain(["agents"])
     {
         let dir = crate::agentsmd::get_dest_dir(target, "skills");
-        if dir != "-" && !out.iter().any(|(_, d)| *d == dir) {
-            out.push((target.to_string(), dir));
+        if dir == "-" {
+            continue;
+        }
+        match out.iter_mut().find(|(_, d)| *d == dir) {
+            // Copilot shares `.agents/skills` with Codex; Codex needs its metadata files there.
+            Some(entry) if target == "codex" => entry.0 = target.to_string(),
+            Some(_) => {}
+            None => out.push((target.to_string(), dir)),
         }
     }
     out
 }
 
-/// OpenCode also reads `.claude/skills` and `.agents/skills`. When Claude Code or Codex is selected,
+/// OpenCode also reads `.claude/skills` and `.agents/skills`. When Claude Code, Codex, or Copilot is selected,
 /// OpenCode finds every pack skill in their copy, so a second copy in `.opencode/skills` would show
 /// the skill twice. `.opencode/skills` then gets no copy; the OpenCode command of a user-invoked skill
 /// stays. Only pack skills follow this rule: agentic's own skills keep their OpenCode copy.
 pub fn opencode_uses_shared_copy(app: &App) -> bool {
     app.selected_agent_os_contains("opencode")
-        && (app.selected_agent_os_contains("claude") || app.selected_agent_os_contains("codex"))
+        && ["claude", "codex", "copilot"]
+            .iter()
+            .any(|host| app.selected_agent_os_contains(host))
 }
 
 /// Whether `host` gets its own copy of the pack skills.
@@ -1608,6 +1616,28 @@ mod tests {
         let prepared = prepare(app, &crate::company::Prepared::default())?;
         install(app, project, &prepared)?;
         manifest::write_agentic_manifest(app, project)
+    }
+
+    #[test]
+    fn copilot_shares_codex_skill_dir_and_codex_keeps_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app_for(tmp.path(), tmp.path());
+        app.selected_agent_os = vec!["copilot".into(), "codex".into()];
+        assert_eq!(
+            host_skill_dirs(&app),
+            vec![
+                ("codex".to_string(), ".agents/skills".to_string()),
+                ("agents".to_string(), ".agent/skills".to_string()),
+            ]
+        );
+        app.selected_agent_os = vec!["copilot".into()];
+        assert_eq!(host_skill_dirs(&app)[0].0, "copilot");
+        // OpenCode reads `.agents/skills`, so Copilot's copy replaces `.opencode/skills`.
+        app.selected_agent_os = vec!["opencode".into(), "copilot".into()];
+        assert!(opencode_uses_shared_copy(&app));
+        assert!(!copies_skills(&app, "opencode"));
+        app.selected_agent_os = vec!["opencode".into()];
+        assert!(!opencode_uses_shared_copy(&app));
     }
 
     #[test]

@@ -80,6 +80,19 @@ Common options:
 
 ## Core commands
 
+### GitHub Copilot
+
+```bash
+agentic install --project-dir /path/to/project --agent-os copilot \
+  --areas software --specializations software.backend,software.general --no-doctor
+```
+
+`--agent-os copilot` writes `.github/copilot-instructions.md`, one `.github/instructions/<rule>.instructions.md`
+per path-scoped rule (`applyTo` from `paths:`), the `explorer` agent in `.github/agents/`, the gate hook
+`.github/hooks/agentic-gate.json`, skills in `.agents/skills/`, and MCP servers in `.mcp.json`. Copilot is a
+configs-only host: no doctor smoke check and no recorded real run. Commit the files: the Copilot cloud agent and
+code review read them from the repository. Details: [GitHub Copilot](agentic-reference.md#github-copilot).
+
 ### Optional JEV native hooks
 
 Select `jev` beside Context7 in TUI. The server defaults to the official TypeSafe
@@ -341,7 +354,7 @@ For selected Kubernetes and Docker MCP integrations, `agentic` performs non-fata
 
 ## Context7
 
-For `opencode`, `codex`, `claude`, `cursor`, `gemini`, `kilocode`, and `antigravity`, interactive installs ask whether to add Context7 MCP configuration. If enabled, a follow-up menu chooses either keyless mode or entering `CONTEXT7_API_KEY`. The selected key is written to all selected target configs for the current project. Most targets use project-level files, while `antigravity` is written to the global user path `~/.gemini/antigravity/mcp_config.json`.
+For `opencode`, `codex`, `claude`, `copilot`, `cursor`, `gemini`, `kilocode`, and `antigravity`, interactive installs ask whether to add Context7 MCP configuration. If enabled, a follow-up menu chooses either keyless mode or entering `CONTEXT7_API_KEY`. The selected key is written to all selected target configs for the current project. Most targets use project-level files (`claude` and `copilot` share `.mcp.json`), while `antigravity` is written to the global user path `~/.gemini/antigravity/mcp_config.json`.
 
 Non-interactive installs enable Context7 when either `AGENTIC_ENABLE_CONTEXT7=y` or `CONTEXT7_API_KEY` is set. Agents are instructed to use Context7 for framework, library, SDK, API, and setup documentation when the project config is present.
 

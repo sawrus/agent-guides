@@ -60,6 +60,19 @@ deterministic checks.
 
 - Runtime: `.agent/gate/gate.py`, standard library only. Claude Code and Codex call it from native
   `Stop`, `PreToolUse`, and `SessionStart` hooks. OpenCode calls it from `.opencode/plugins/agentic-gate.ts`.
+  GitHub Copilot (CLI and cloud agent) calls only the Stop gate, from the `agentStop` hook in
+  `.github/hooks/agentic-gate.json` (`--host copilot`; the session key is `sessionId`). Copilot documents
+  `{"decision": "block", "reason": ...}` for `agentStop`; the reason becomes the prompt of the next turn
+  ([hooks configuration](https://docs.github.com/en/copilot/reference/hooks-configuration)). Copilot gets no
+  guard and no start notice: its `preToolUse` output uses other fields. VS Code runs repository hooks only in
+  preview, so a later CI gate (`agentic gate --ci` in a GitHub Action, separate change) is the check that covers
+  every Copilot pull request. The gate runs only where the hook file is committed. One stop that reaches the gate
+  twice (VS Code Copilot also runs the `.claude/settings.json` hooks) is checked once: stops run one at a time
+  (`.agentic/gate/stop.lock`), and a second stop within 10 s on the same tree reuses the last answer without a new
+  count, at most once in a row. The lock holds the owner PID: a lock of a killed stop is taken at once, a lock
+  without a readable PID after 30 s. While a live owner holds it, a stop waits at most 300 s and then runs without
+  the lock. The installer adds `.agentic*/` to the ignore file, and the gate skips `.agentic/` in the changed files,
+  so the lock never changes the tree.
 - Stop: no changed files → no checks. Changed files → run the commands from `.agent/gate.json`
   (`{"commands": [...], "changelog": true, "max_blocks": 3}`), or by default `make test` and `make lint` when
   those targets exist. A failure returns `{"decision": "block", "reason": <command + last 40 lines>}`, so the
@@ -167,7 +180,8 @@ deterministic checks.
 - Upgrade reminder (same `--event start`): the runtime asks `agentic __update-check` and adds a user notice and one
   context line, at most once per interval, never for subagents. OpenCode child sessions pass `subagent` and skip
   it. See [upgrade reminder](../upgrade-reminder.md).
-- `--disable-gate` removes the managed hook groups and the runtime. `--enable-gate` restores them.
+- `--disable-gate` removes the managed hook groups, the Copilot hook file, and the runtime. `--enable-gate`
+  restores them.
 
 ## Acceptance criteria
 

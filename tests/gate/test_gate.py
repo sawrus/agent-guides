@@ -8,7 +8,10 @@ import tempfile
 import time
 import unittest
 
-import gate
+# Most tests stop several times in a row on purpose; only DuplicateStop keeps the reuse window.
+os.environ['AGENTIC_GATE_STOP_REUSE_SECONDS'] = '-1'
+
+import gate  # noqa: E402
 
 # The start event asks the agentic binary for upgrade reminders; tests never reach it or the network.
 os.environ['AGENTIC_UPDATE_CHECK'] = '0'
@@ -169,6 +172,20 @@ class AcceptanceRecord(unittest.TestCase):
         outputs = [subprocess.run(argv, input='{"session_id": "s"}', capture_output=True, text=True).stdout
                    for _ in range(4)]
         self.assertEqual(json.loads(outputs[-1]), {'systemMessage': 'Agentic gate: NOT ACCEPTED (max_blocks)'})
+
+    def test_copilot_agent_stop_blocks_per_session_id(self):
+        root = project(RED, changelog=False)
+        (root / 'app.py').write_text('x = 2\n')
+        script = str(Path(gate.__file__).resolve())
+        argv = ['python3', script, '--host', 'copilot', '--event', 'stop']
+        payload = '{"sessionId": "c", "stopReason": "end_turn", "stop_hook_active": false}'
+        result = subprocess.run(argv, input=payload, capture_output=True, text=True, cwd=root)
+        self.assertEqual(json.loads(result.stdout)['decision'], 'block')
+        state = json.loads((root / '.agentic/gate/state.json').read_text())
+        self.assertEqual(state['c']['blocks'], 1)
+        record = last(root)
+        self.assertEqual((record['schema_version'], record['mode'], record['host'], record['session']),
+                         (1, 'stop', 'copilot', 'c'))
 
 
 class RecordSchema(unittest.TestCase):
@@ -434,6 +451,99 @@ class CiGate(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), last(root))
         self.assertEqual(self.main(root, '--base', 'nope').returncode, 2)
+
+
+class DuplicateStop(unittest.TestCase):
+    """VS Code Copilot runs both `.github/hooks/*.json` and `.claude/settings.json` hooks for one stop."""
+
+    def setUp(self):
+        self.window = gate.STOP_REUSE_SECONDS
+        gate.STOP_REUSE_SECONDS = 10
+
+    def tearDown(self):
+        gate.STOP_REUSE_SECONDS = self.window
+
+    def test_second_stop_reuses_the_result_once(self):
+        root = project(RED, changelog=False)
+        (root / 'app.py').write_text('x = 2\n')
+        first = gate.stop(root, {'sessionId': 'c'}, 'copilot')
+        second = gate.stop(root, {'session_id': 'c'}, 'claude')
+        self.assertEqual(first['decision'], 'block')
+        self.assertEqual(second, first)
+        state = json.loads((root / '.agentic/gate/state.json').read_text())
+        self.assertEqual(state['c']['blocks'], 1)
+        self.assertFalse((root / '.agentic/gate/stop.lock').exists())
+        # A third quick stop is a real retry: it runs and counts, so max_blocks still ends a loop.
+        gate.stop(root, {'session_id': 'c'})
+        state = json.loads((root / '.agentic/gate/state.json').read_text())
+        self.assertEqual(state['c']['blocks'], 2)
+
+    def test_changed_tree_runs_again(self):
+        root = project(RED, changelog=False)
+        (root / 'app.py').write_text('x = 2\n')
+        gate.stop(root, {'session_id': 's'})
+        (root / 'app.py').write_text('x = 3\n')
+        gate.stop(root, {'session_id': 's'})
+        state = json.loads((root / '.agentic/gate/state.json').read_text())
+        self.assertEqual(state['s']['blocks'], 2)
+
+    def lock(self, root, text, age=0):
+        lock = root / '.agentic/gate/stop.lock'
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(text)
+        if age:
+            old = time.time() - age
+            os.utime(lock, (old, old))
+        return lock
+
+    def timed_stop(self, root):
+        started = time.monotonic()
+        self.assertEqual(gate.stop(root, {'session_id': 's'}), {})
+        return time.monotonic() - started
+
+    def test_lock_of_a_killed_stop_is_taken_at_once(self):
+        root = project(GREEN, changelog=False)
+        dead = subprocess.Popen(['python3', '-c', 'pass'])
+        dead.wait()
+        lock = self.lock(root, json.dumps({'pid': dead.pid, 'started': time.time()}))
+        self.assertLess(self.timed_stop(root), 5)
+        self.assertFalse(lock.exists())
+
+    def test_live_owner_lock_waits_then_runs_without_it(self):
+        root = project(GREEN, changelog=False)
+        owner = json.dumps({'pid': os.getpid(), 'started': time.time()})
+        lock = self.lock(root, owner)
+        wait = gate.STOP_LOCK_WAIT_SECONDS
+        gate.STOP_LOCK_WAIT_SECONDS = 0.6
+        try:
+            self.assertGreaterEqual(self.timed_stop(root), 0.6)
+        finally:
+            gate.STOP_LOCK_WAIT_SECONDS = wait
+        self.assertEqual(lock.read_text(), owner)  # the owner's lock stays
+
+    def test_unreadable_lock_is_stale_only_after_a_short_bound(self):
+        root = project(GREEN, changelog=False)
+        lock = self.lock(root, '', age=gate.STOP_LOCK_UNREADABLE_SECONDS + 5)
+        self.assertLess(self.timed_stop(root), 5)
+        self.assertFalse(lock.exists())
+        self.assertFalse(gate.lock_stale(self.lock(root, '')))
+        self.assertTrue(gate.lock_stale(self.lock(root, '{"pid": 1}', age=gate.STOP_LOCK_SECONDS + 5)))
+
+    def test_lock_and_gate_state_do_not_change_the_fingerprint(self):
+        root = project(GREEN, changelog=False)
+        (root / 'app.py').write_text('x = 2\n')
+        before = gate.tree_fingerprint(root, gate.changed_files(root))
+        self.lock(root, json.dumps({'pid': os.getpid()}))
+        gate.save(root, 'last.json', {})
+        self.assertEqual(gate.changed_files(root), ['app.py'])
+        self.assertEqual(gate.tree_fingerprint(root, gate.changed_files(root)), before)
+
+    def test_process_alive(self):
+        self.assertTrue(gate.process_alive(os.getpid()))
+        dead = subprocess.Popen(['python3', '-c', 'pass'])
+        dead.wait()
+        self.assertFalse(gate.process_alive(dead.pid))
+        self.assertFalse(gate.process_alive(0))
 
 
 class Guard(unittest.TestCase):

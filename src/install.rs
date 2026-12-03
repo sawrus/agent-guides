@@ -571,6 +571,14 @@ pub fn configure_opencode_plugins_if_needed(app: &mut App) -> crate::Result<()> 
     Ok(())
 }
 
+/// Project directory of a host extension: `.<host>`, except Copilot, which reads `.github/`.
+pub fn extension_dest(agent_os: &str) -> String {
+    match agent_os {
+        "copilot" => ".github".to_string(),
+        other => format!(".{other}"),
+    }
+}
+
 pub fn copy_extensions(app: &mut App, project_dir: &Path) -> crate::Result<()> {
     for agent_os in app.selected_agent_os.clone() {
         if agent_os == crate::DEFAULT_AGENT_OS || agent_os == "agents" {
@@ -584,7 +592,7 @@ pub fn copy_extensions(app: &mut App, project_dir: &Path) -> crate::Result<()> {
             );
             continue;
         }
-        let dest = project_dir.join(format!(".{agent_os}"));
+        let dest = project_dir.join(extension_dest(&agent_os));
         let mut skip_opencode_base_config = false;
         if agent_os == "opencode" {
             let profile_id = opencode_profile_id(app);

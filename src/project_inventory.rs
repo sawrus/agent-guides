@@ -20,6 +20,9 @@ const ROOT_FILES: &[&str] = &[
     ".agentic/codex-gate-hook-entries.json",
     ".mcp.json",
     "opencode.json",
+    // GitHub Copilot files; the rest of `.github/` (CI workflows) is not agentic's.
+    ".github/copilot-instructions.md",
+    ".github/hooks/agentic-gate.json",
     // Written by releases before v9.0.0; kept in the inventory so an upgrade can remove it.
     ".mempalaceignore",
 ];
@@ -38,6 +41,8 @@ const ROOT_DIRS: &[&str] = &[
     ".kilocode",
     ".gemini",
     ".antigravity",
+    ".github/instructions",
+    ".github/agents",
     BASELINES,
 ];
 

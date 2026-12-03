@@ -205,7 +205,7 @@ removes a key, or changes its meaning, needs a new `schema_version`.
 | `time` | string | Local time of the runner, `YYYY-MM-DDTHH:MM:SS`, no zone (kept for compatibility). |
 | `time_utc` | string | UTC time, `YYYY-MM-DDTHH:MM:SSZ`. |
 | `session` | string or null | Host session id (`stop`); `null` in CI. |
-| `host` | string or null | `claude`, `codex`, or `opencode` (`stop`); `null` in CI, where the author is unknown. |
+| `host` | string or null | `claude`, `codex`, `opencode`, or `copilot` (`stop`); `null` in CI, where the author is unknown. |
 | `agent` | null | Reserved for the agent that made the change; `null` while unknown. |
 | `agentic_version` | string or null | Version of the agentic binary that ran CI mode (for example `v17.2.0`); `null` when the hook runs the installed runtime. |
 | `pack_version` | string or null | `.agentic.json` `_agentic.updated_by` (the installer version of the project), or `null`. |
